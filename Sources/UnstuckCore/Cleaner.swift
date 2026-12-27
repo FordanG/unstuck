@@ -5,6 +5,10 @@ public struct CacheItem: Identifiable, Sendable {
     public enum Group: String, CaseIterable, Sendable { case apps = "App caches", developer = "Developer caches", logs = "Old logs", worktrees = "Git worktrees", simulators = "Simulators", look = "Worth a look" }
     public var id: String { path }
     public let path: String
+    /// Other folders of the same app that are cleared together with it.
+    public var more: [String] = []
+    /// The app it belongs to, for its icon.
+    public var app: String?
     public let name: String
     public let group: Group
     public let note: String
@@ -28,13 +32,13 @@ public struct Cleaner: Sendable {
     let home: String
     let minimum: UInt64
     let openFiles: @Sendable () -> [(program: String, path: String)]?
-    let installed: @Sendable (String) -> Bool
+    let installed: @Sendable (String) -> String?
     let simctl: @Sendable ([String]) -> Bool
 
-    /// `installed` says whether an app with the given bundle identifier is on this Mac.
+    /// `installed` gives the location of the app with a bundle identifier or name, if it is on this Mac.
     public init(home: String = NSHomeDirectory(), minimum: UInt64 = 20 << 20,
                 openFiles: @escaping @Sendable () -> [(program: String, path: String)]? = Cleaner.filesInUse,
-                installed: @escaping @Sendable (String) -> Bool = { _ in false },
+                installed: @escaping @Sendable (String) -> String? = { _ in nil },
                 simctl: @escaping @Sendable ([String]) -> Bool = { Shell.run("/usr/bin/xcrun", ["simctl"] + $0, timeout: 60).status == 0 }) {
         self.home = Self.real(home) ?? home; self.minimum = minimum; self.openFiles = openFiles; self.installed = installed; self.simctl = simctl
     }
@@ -47,7 +51,7 @@ public struct Cleaner: Sendable {
     ]
     static let electronFolders = ["Cache", "Code Cache", "GPUCache", "CachedData", "CachedExtensionVSIXs"]
 
-    private struct Place { let path: String, name: String, group: CacheItem.Group, note: String, suggested: Bool }
+    private struct Place { let path: String, name: String, group: CacheItem.Group, note: String, suggested: Bool; var app: String? = nil }
 
     private var developer: [Place] {
         func p(_ s: String, _ n: String, _ note: String) -> Place { Place(path: home + "/" + s, name: n, group: .developer, note: note, suggested: true) }
@@ -76,36 +80,55 @@ public struct Cleaner: Sendable {
         let caches = home + "/Library/Caches"
         for n in folders(in: caches) where !Self.isNever(n) {
             if n == "Google" {  // Chrome shares this folder with Android Studio, which keeps edit history in it.
-                for g in folders(in: caches + "/Google") where !Self.isNever(g) { out.append(Place(path: "\(caches)/Google/\(g)", name: "Google \(g)", group: .apps, note: "Rebuilt when you use the app.", suggested: g == "Chrome")) }
+                for g in folders(in: caches + "/Google") where !Self.isNever(g) { out.append(Place(path: "\(caches)/Google/\(g)", name: "Google \(g)", group: .apps, note: "Rebuilt when you use the app.", suggested: g == "Chrome", app: installed("com.google.\(g)"))) }
             } else if let label = Self.knownCaches[n] {
                 out.append(Place(path: "\(caches)/\(n)", name: label, group: .developer, note: "Downloaded again when needed.", suggested: true))
             } else if n.hasSuffix(".ShipIt") || n.hasSuffix("-updater") {
-                out.append(Place(path: "\(caches)/\(n)", name: n, group: .apps, note: "A downloaded app update. The app gets it again if it still needs it.", suggested: false))
+                let id = n.replacingOccurrences(of: ".ShipIt", with: "").replacingOccurrences(of: "-updater", with: "").replacingOccurrences(of: "@", with: "")
+                let app = installed(id) ?? (id.hasSuffix("desktop") ? installed(String(id.dropLast(7))) : nil)
+                out.append(Place(path: "\(caches)/\(n)", name: (app.map(Self.title) ?? id) + " update", group: .apps, note: "Downloaded again if the app still needs it.", suggested: false, app: app))
             } else {
-                let known = n.contains(".") && installed(n)
-                out.append(Place(path: "\(caches)/\(n)", name: n, group: .apps, note: known ? "Rebuilt when you use the app." : "Not recognised. Clear it only if you know what it is.", suggested: known))
+                let app = installed(n), sure = app != nil && n.contains(".")
+                out.append(Place(path: "\(caches)/\(n)", name: app.map(Self.title) ?? n, group: .apps, note: sure ? "Rebuilt when you use the app." : app != nil ? "Shares its name with this app. Usually safe to clear." : "Not recognised. Clear it only if you know it.", suggested: sure, app: app))
             }
         }
         let support = home + "/Library/Application Support"
         for app in folders(in: support) { for c in Self.electronFolders where isFolder("\(support)/\(app)/\(c)") {
-            out.append(Place(path: "\(support)/\(app)/\(c)", name: c == "Cache" ? app : "\(app) (\(c))", group: .apps, note: "Rebuilt when you use the app.", suggested: true))
+            out.append(Place(path: "\(support)/\(app)/\(c)", name: app == "Code" ? "Visual Studio Code" : app, group: .apps, note: "Rebuilt when you use the app.", suggested: true, app: installed(app == "Code" ? "Visual Studio Code" : app)))
         } }
         return out
     }
 
-    public func scan() -> [CacheItem] {
+    public func scan() -> [CacheItem] { scanProjects() + scanCaches() }
+
+    /// Worktrees and simulators. Slower, because git has to look through each worktree.
+    public func scanProjects() -> [CacheItem] {
+        (worktrees(openFiles()) + simulators()).sorted { $0.size > $1.size }
+    }
+
+    public func scanCaches() -> [CacheItem] {
         let open = openFiles()
         let logs = Place(path: home + "/Library/Logs", name: "Logs older than two weeks", group: .logs, note: "Only useful for looking into old problems.", suggested: true)
-        let extra = worktrees(open) + simulators()
-        return extra.sorted { $0.size > $1.size } + Parallel.map(appCaches + developer + [logs] + look) { p -> CacheItem? in
+        let found = Parallel.map(appCaches + developer + [logs] + look) { p -> CacheItem? in
             guard p.group == .look ? isFolder(p.path) : isAllowed(p.path) else { return nil }
             let size = p.group == .logs ? oldLogs().reduce(0) { $0 + $1.size } : Self.size(p.path)
             guard size >= max(minimum, p.group == .look ? 1 << 30 : 0) else { return nil }
             var item = CacheItem(path: p.path, name: p.name, group: p.group, note: p.note, suggested: p.suggested, size: size)
+            item.app = p.app
             if item.removable, p.group != .logs { item.usedBy = user(of: p.path, open) }
             return item
-        }.compactMap { $0 }.sorted { $0.size > $1.size }
+        }.compactMap { $0 }
+        // One line per app, even when it keeps several caches. It is ticked only if every part of it is.
+        return Dictionary(grouping: found) { "\($0.group.rawValue)|\($0.name)|\($0.suggested)" }.values.map { same in
+            let parts = same.sorted { $0.size > $1.size }
+            var item = parts[0]
+            item.more = parts.dropFirst().map(\.path); item.size = parts.reduce(0) { $0 + $1.size }
+            item.usedBy = parts.compactMap(\.usedBy).first; item.app = parts.compactMap(\.app).first
+            return item
+        }.sorted { $0.size > $1.size }
     }
+
+    private static func title(_ app: String) -> String { ((app as NSString).lastPathComponent as NSString).deletingPathExtension }
 
     private func worktrees(_ open: [(program: String, path: String)]?) -> [CacheItem] {
         Parallel.map(Worktrees(home: home).all().filter { $0.path.hasPrefix(home + "/") }) { t in
@@ -137,15 +160,20 @@ public struct Cleaner: Sendable {
             let size = Self.size(d.path)
             return simctl(["delete", d.id]) ? size : nil
         }
-        guard item.removable, isAllowed(item.path) else { return nil }
+        let freed = ([item.path] + item.more).map { clearFolder($0, item) }
+        return freed.allSatisfy { $0 == nil } ? nil : freed.reduce(0) { $0 + ($1 ?? 0) }
+    }
+
+    private func clearFolder(_ path: String, _ item: CacheItem) -> UInt64? {
+        guard item.removable, isAllowed(path) else { return nil }
         if item.group == .logs {
             return oldLogs().reduce(0) { unlink($1.path) == 0 ? $0 + $1.size : $0 }
         }
         // Checked again here, since an app may have opened after the list was made.
-        guard user(of: item.path, openFiles()) == nil else { return nil }
-        let before = Self.size(item.path)
-        for child in (try? FileManager.default.contentsOfDirectory(atPath: item.path)) ?? [] { try? FileManager.default.removeItem(atPath: item.path + "/" + child) }
-        let after = Self.size(item.path)
+        guard user(of: path, openFiles()) == nil else { return nil }
+        let before = Self.size(path)
+        for child in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] { try? FileManager.default.removeItem(atPath: path + "/" + child) }
+        let after = Self.size(path)
         return before > after ? before - after : 0
     }
 

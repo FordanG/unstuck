@@ -18,11 +18,13 @@ final class Model: ObservableObject {
     @Published var rows: [String: RowState] = [:]
     @Published var kept: [KeptItem] = load("kept") { didSet { save(kept, "kept"); changed?() } }
     @Published var stopped: [StoppedItem] = load("stopped") { didSet { save(stopped, "stopped") } }
-    @Published var tab = Tab.stuck { didSet { if tab == .apps { schedule(after: 0) } } }
+    @Published var tab = Tab.stuck { didSet { if tab == .storage { storage.scanIfNeeded() } } }
     @Published var apps: [AppUse] = []
     /// Processes that were slowed down, by app or job name. Saved so they can be put back even after a crash.
     @Published var slowed: [String: [ProcID]] = [:] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(slowed), forKey: "slowed") } }
     lazy var storage = StorageModel()
+    /// What just happened, shown briefly under the headline.
+    @Published var notice: String?
     @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
     @Published var loginError: String?
 
@@ -60,6 +62,7 @@ final class Model: ObservableObject {
     /// Asks an app to quit the normal way, so it can offer to save.
     func quit(_ a: AppUse) {
         NSRunningApplication(processIdentifier: a.id)?.terminate()
+        say("Asked \(a.name) to quit.")
         schedule(after: 2)
     }
 
@@ -74,7 +77,7 @@ final class Model: ObservableObject {
     func scan() {
         guard !scanning else { return }
         scanning = true
-        let hung = hungApps(), worker = worker, wantsApps = watching && tab == .apps
+        let hung = hungApps(), worker = worker, wantsApps = watching
         queue.async {
             let r = worker.check(hung: hung, wantsApps: wantsApps)
             Task { @MainActor in
@@ -123,6 +126,7 @@ final class Model: ObservableObject {
                 case .stopped:
                     self.rows[f.id] = nil
                     self.findings.removeAll { $0.id == f.id }
+                    self.say("Stopped \(f.title), which was using \(Words.bytes(f.memory)).")
                     self.stopped = Array(([StoppedItem(title: f.title, place: f.place, date: Date(), forced: force)] + self.stopped).prefix(12))
                 case .stillRunning: self.rows[f.id] = force ? .failed("macOS could not end this. Restarting the Mac will clear it.") : .needsForce
                 case .failed(let why): self.rows[f.id] = .failed(why)
@@ -131,6 +135,11 @@ final class Model: ObservableObject {
                 self.schedule(after: 1)
             }
         }
+    }
+
+    private func say(_ text: String) {
+        notice = text
+        Task { try? await Task.sleep(for: .seconds(8)); if notice == text { notice = nil } }
     }
 
     func stopLeftovers() { leftovers.forEach { stop($0) } }
@@ -183,14 +192,27 @@ private final class Worker: @unchecked Sendable {
 final class StorageModel: ObservableObject {
     @Published var items: [CacheItem] = []
     @Published var picked = Set<String>()
-    @Published var busy: String?
+    @Published var measuring = false
+    /// Worktrees and simulators take longer, so they arrive after the caches.
+    @Published var checkingProjects = false
+    @Published var clearing = false
     @Published var result: String?
     @Published var free: Int64 = 0
     @Published var total: Int64 = 0
-    private var cleaner: Cleaner
+    @Published var open = Set<CacheItem.Group>()
+    @Published var checked: Date?
+    private let cleaner: Cleaner
 
-    init(cleaner: Cleaner = Cleaner(installed: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil })) { self.cleaner = cleaner; readDisk() }
+    init(cleaner: Cleaner = Cleaner(installed: StorageModel.find)) { self.cleaner = cleaner; readDisk() }
 
+    /// Finds an app by bundle identifier, or by name in the usual folders.
+    @Sendable nonisolated static func find(_ id: String) -> String? {
+        if id.contains("."), let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { return u.path }
+        return ["/Applications", NSHomeDirectory() + "/Applications"].map { "\($0)/\(id).app" }.first { FileManager.default.fileExists(atPath: $0) }
+            .map { (try? URL(fileURLWithPath: $0).resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? $0 }  // The name as it is really written.
+    }
+
+    var busy: Bool { measuring || checkingProjects || clearing }
     var chosen: [CacheItem] { items.filter { picked.contains($0.id) && $0.available } }
     var chosenSize: UInt64 { chosen.reduce(0) { $0 + $1.size } }
 
@@ -199,34 +221,50 @@ final class StorageModel: ObservableObject {
         free = v?.volumeAvailableCapacityForImportantUsage ?? 0; total = Int64(v?.volumeTotalCapacity ?? 0)
     }
 
+    /// Results stay for ten minutes, so moving between sections does not start again.
+    func scanIfNeeded() { if checked.map({ Date().timeIntervalSince($0) > 600 }) ?? true { scan() } }
+
     func scan() {
-        guard busy == nil else { return }
-        busy = "Measuring"; result = nil; load()
+        guard !busy else { return }
+        result = nil; load()
     }
 
     private func load() {
         let c = cleaner
+        measuring = true; checkingProjects = true; readDisk()
         Task.detached(priority: .utility) {
-            let found = c.scan()
+            let caches = c.scanCaches()
             await MainActor.run {
-                self.items = found
-                self.picked = Set(found.filter { $0.suggested && $0.available }.map(\.id))
-                self.busy = nil; self.readDisk()
+                self.items = caches + self.items.filter { $0.group == .worktrees || $0.group == .simulators }
+                self.picked = Set(caches.filter { $0.suggested && $0.available }.map(\.id))
+                self.measuring = false; self.checked = Date(); self.readDisk()
+            }
+            let projects = c.scanProjects()
+            await MainActor.run {
+                self.items = self.items.filter { $0.group != .worktrees && $0.group != .simulators } + projects
+                self.picked.formIntersection(self.items.map(\.id))
+                self.checkingProjects = false
             }
         }
     }
 
     func clear() {
         let list = chosen, c = cleaner
-        guard busy == nil, !list.isEmpty else { return }
-        busy = "Clearing"
+        guard !measuring, !clearing, !list.isEmpty else { return }
+        clearing = true; result = nil
         Task.detached(priority: .utility) {
             var freed: UInt64 = 0, skipped: [String] = []
             for i in list { if let n = c.clear(i) { freed += n } else { skipped.append(i.name) } }
-            let text = "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")). They changed or came into use.")
-            await MainActor.run { self.result = text; self.busy = "Measuring"; self.load() }
+            let text = "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")), now in use or changed.")
+            await MainActor.run { self.result = text; self.clearing = false; self.load() }
         }
     }
+
+    // MARK: Ticking a whole group
+
+    /// Ticking a group only covers what is safe to rebuild. Anything else is picked one by one.
+    func suggested(in g: CacheItem.Group) -> [String] { items.filter { $0.group == g && $0.suggested && $0.available }.map(\.id) }
+    func set(_ on: Bool, group g: CacheItem.Group) { if on { picked.formUnion(suggested(in: g)) } else { picked.subtract(items.filter { $0.group == g }.map(\.id)) } }
 }
 
 /// Asks the window server whether an app is answering, the same signal behind the spinning cursor.

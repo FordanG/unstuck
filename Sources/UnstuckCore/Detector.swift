@@ -112,7 +112,7 @@ public final class Detector: @unchecked Sendable {
         // 1. Apps that stopped answering.
         for (pid, name) in hung.sorted(by: { $0.key < $1.key }) {
             guard let p = s.procs[pid] else { continue }
-            add(.notResponding, [p], named: p, reason: "This app has stopped responding. Unsaved work in it will be lost.", title: name)
+            add(.notResponding, [p], named: p, reason: "Not responding. Closing it loses any unsaved work.", title: name)
         }
 
         // 2. Simulators left on with no app of yours open in them.
@@ -123,7 +123,7 @@ public final class Detector: @unchecked Sendable {
             let appOpen = t.contains { $0.path.contains("/data/Containers/Bundle/Application/") }
             let testing = mine.contains { $0.name == "xcodebuild" }
             if !appOpen, !testing, s.date.timeIntervalSince1970 - p.id.start >= limits.simulatorIdle, s.date.timeIntervalSince(m.firstSeen) >= min(limits.quickLook, limits.simulatorIdle) {
-                add(.simulator, t, named: p, reason: "This simulator is on, but none of your apps are open in it.", title: Self.simulatorName(udid), simulator: udid)
+                add(.simulator, t, named: p, reason: "Switched on, but none of your apps are open in it.", title: Self.simulatorName(udid), simulator: udid)
             }
         }
 
@@ -132,14 +132,14 @@ public final class Detector: @unchecked Sendable {
             guard let m = seen[p.id] else { continue }
             let idle = s.date.timeIntervalSince(m.lastActive)
             if idle >= limits.renderStall {
-                add(.stalledRender, s.tree(p.pid), named: p, reason: "This render has done no work for \(Words.span(idle)). Only this render is stopped, not the queue that started it.")
+                add(.stalledRender, s.tree(p.pid), named: p, reason: "No progress for \(Words.span(idle)). Stopping it leaves its queue running.")
             }
         }
 
         // 4. Paused jobs.
         for p in mine where p.paused && Rules.isJob(p) && !used.contains(p.pid) {
             guard let since = seen[p.id]?.pausedSince, s.date.timeIntervalSince(since) >= limits.pausedFor else { continue }
-            add(.paused, s.tree(p.pid), named: p, reason: "This job is paused and will not finish on its own.")
+            add(.paused, s.tree(p.pid), named: p, reason: "Paused, and will not finish on its own.")
         }
 
         // 5. Jobs whose parent is gone.
@@ -161,7 +161,7 @@ public final class Detector: @unchecked Sendable {
             let quick = age >= limits.quickAge && lifetime < limits.idleShare && m.cpu < limits.busyShare
                 && s.date.timeIntervalSince(m.lastChange) >= limits.quickLook
             if quick || idle >= limits.leftoverIdle {
-                add(.leftover, t, named: named, reason: "Whatever started this has closed, and it is doing almost nothing.")
+                add(.leftover, t, named: named, reason: "What started it has closed, and it is doing almost nothing.")
             }
         }
 
@@ -189,7 +189,7 @@ public final class Detector: @unchecked Sendable {
             guard let p = s.procs[pid], !used.contains(pid) else { continue }
             let t = s.tree(pid)
             let renders = t.filter(Rules.isRenderer).count
-            add(.working, t, named: Self.speaker(p, in: s), reason: renders > 0 ? "Working now, with \(Words.count(renders, "render")) running." : "Working now.")
+            add(.working, t, named: Self.speaker(p, in: s), reason: renders > 0 ? Words.count(renders, "render") + " running" : "")
         }
         return out
     }

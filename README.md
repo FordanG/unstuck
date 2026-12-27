@@ -21,11 +21,11 @@ It never stops or deletes anything by itself.
 | Paused job | It has been suspended for 5 minutes |
 | Idle simulator | An iOS simulator has been on for 10 minutes with none of your apps open |
 
-Working jobs, waiting queues and file copies are shown separately, so you know what to leave alone.
+Working jobs, waiting queues and file copies are shown separately, so you know what to leave alone. The menu bar icon shows three bars in line, and one slips out when something is stuck.
 
-**Apps** shows the heaviest apps with their helpers added up. You can quit one, or slow it down so that other work goes first. Slowing down can be undone, and is undone when Unstuck quits. There is no "free up memory" button, because macOS manages memory itself and those buttons mostly make it do the work twice.
+**Apps** shows the heaviest apps with their helpers added up, by memory or processor. You can quit one, or slow it down so that other work goes first. Slowing down can be undone, and is undone when Unstuck quits. There is no "free up memory" button, because macOS manages memory itself and those buttons mostly make it do the work twice.
 
-**Storage** measures app caches, developer caches and old logs. Caches that are known to be rebuilt are ticked for you. The rest is your choice.
+**Storage** measures app caches, developer caches and old logs. Caches that are known to be rebuilt are ticked for you. The rest is your choice, and nothing is deleted until you confirm.
 
 It also lists git worktrees and simulators with their size and last use. These are never ticked for you. A worktree can only be removed when it has no uncommitted changes, no unpushed commits and no ignored files that exist nowhere else, such as a lone `.env`. Otherwise it says what is still in it.
 
@@ -68,6 +68,7 @@ Both only list. Neither stops or deletes anything.
 
 ## Development
 
+- Shortcuts in the window: Command-1, 2 and 3 switch sections, and Command-R checks again.
 - Tests: `swift test`. They only touch processes and folders they create.
 - Click test: `swift build && .build/debug/Unstuck --click-test`
 - Limits are in `Sources/UnstuckCore/Detector.swift`, program names in `Rules.swift`, and cache folders in `Cleaner.swift`.

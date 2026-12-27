@@ -60,11 +60,12 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(Pace.set(slow: true, [ProcID(pid: pid, start: id.start - 5)]), 0)
     }
     func testNormalSpeedReachesChildrenStartedMeanwhile() throws {
-        let pid = try orphan("while true; do /bin/sleep 1; done"), id = try XCTUnwrap(ProcessReader.identity(pid))
+        let pid = try orphan("/bin/sleep 1; /bin/sleep 8; true"), id = try XCTUnwrap(ProcessReader.identity(pid))
         func child() -> Int32? { ProcessReader.snapshot().children[pid]?.first }
         func priority(_ p: Int32) -> Int { Int(Shell.run("/bin/ps", ["-o", "pri=", "-p", "\(p)"]).out.trimmingCharacters(in: .whitespacesAndNewlines)) ?? -1 }
-        Pace.set(slow: true, [id]); usleep(1_300_000)
-        let kid = try XCTUnwrap(child()); XCTAssertLessThan(priority(kid), 10)
+        let first = child(); Pace.set(slow: true, [id])
+        for _ in 0..<60 { if let c = child(), c != first { break }; usleep(100_000) }  // The second child starts after the slowdown and lives long enough to check.
+        let kid = try XCTUnwrap(child()); XCTAssertNotEqual(kid, first); XCTAssertLessThan(priority(kid), 10)
         XCTAssertEqual(Pace.set(slow: false, [id]), 2); XCTAssertGreaterThan(priority(kid), 10)
     }
 }

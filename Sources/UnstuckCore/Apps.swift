@@ -9,11 +9,15 @@ public struct AppUse: Identifiable, Sendable {
     public let memory: UInt64
     public let cpu: Double
     public let procs: [ProcID]
-    /// False for parts of macOS and for apps that must stay open.
-    public let canChange: Bool
+    public enum Hold: Sendable { case system, protected }
+    /// Why the app offers no actions for it, if it does not.
+    public let hold: Hold?
+    public var canChange: Bool { hold == nil }
+    /// The app itself, for its icon.
+    public var bundle: String? { path.range(of: ".app/").map { String(path[..<$0.lowerBound]) + ".app" } }
 
-    public init(id: Int32, name: String, path: String, memory: UInt64, cpu: Double, procs: [ProcID], canChange: Bool) {
-        self.id = id; self.name = name; self.path = path; self.memory = memory; self.cpu = cpu; self.procs = procs; self.canChange = canChange
+    public init(id: Int32, name: String, path: String, memory: UInt64, cpu: Double, procs: [ProcID], hold: Hold? = nil) {
+        self.id = id; self.name = name; self.path = path; self.memory = memory; self.cpu = cpu; self.procs = procs; self.hold = hold
     }
 
     /// The heaviest apps, by memory and processor use together.
@@ -25,14 +29,27 @@ public struct AppUse: Identifiable, Sendable {
             guard let root = now.procs[id] ?? list.min(by: { $0.id.start < $1.id.start }) else { return nil }
             var cpu = 0.0
             if let gap, let old { for p in list { if let o = old.procs[p.pid], o.id == p.id { cpu += max(0, p.cpuSeconds - o.cpuSeconds) / gap } } }
-            return AppUse(id: root.pid, name: appName(root), path: root.path, memory: list.reduce(0) { $0 + $1.memory }, cpu: cpu,
-                          procs: list.map(\.id), canChange: root.path.contains(".app/Contents/MacOS/") && !Rules.isProtected(root, me: me))
+            let app = root.path.contains(".app/Contents/MacOS/"), claude = root.name.lowercased() == "claude"
+            let hold: Hold? = claude ? .protected : !app || Rules.isProtected(root, me: me) ? .system : nil
+            return AppUse(id: root.pid, name: displayName(root), path: root.path, memory: list.reduce(0) { $0 + $1.memory }, cpu: cpu, procs: list.map(\.id), hold: hold)
+        }
+        // Several sessions of one tool, or many small services, read better as one line.
+        let merged = Dictionary(grouping: all, by: \.name).values.map { same -> AppUse in
+            let first = same.max { $0.memory < $1.memory }!
+            return AppUse(id: first.id, name: first.name, path: first.path, memory: same.reduce(0) { $0 + $1.memory }, cpu: same.reduce(0) { $0 + $1.cpu }, procs: same.flatMap(\.procs), hold: first.hold)
         }
         // A full core counts about as much as 2 GB of memory.
-        return Array(all.filter { $0.memory > 100 << 20 || $0.cpu > 0.2 }.sorted { weight($0) > weight($1) }.prefix(limit))
+        return Array(merged.filter { $0.memory > 100 << 20 || $0.cpu > 0.2 }.sorted { weight($0) > weight($1) }.prefix(limit))
     }
 
     private static func weight(_ a: AppUse) -> Double { Double(a.memory) / Double(2 << 30) + a.cpu }
+
+    static func displayName(_ p: Proc) -> String {
+        if p.name == "claude" { return "Claude Code and its jobs" }
+        // Finder is the only app people know by name in the system's own folder.
+        if p.name != "Finder", ["/System/Library/", "/usr/libexec/", "/usr/sbin/"].contains(where: { p.path.hasPrefix($0) }) { return "macOS services" }
+        return appName(p)
+    }
 
     static func appName(_ p: Proc) -> String {
         guard let r = p.path.range(of: ".app/Contents/") else { return p.name }

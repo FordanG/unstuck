@@ -30,7 +30,7 @@ final class RuleTests: XCTestCase {
     func testJobWithLivingParentIsIgnored() { XCTAssertTrue(run([proc(9, 1, "/Applications/T.app/Contents/MacOS/T"), proc(10, 9, "/usr/bin/python3", ["python3", "mcp.py"])], seconds: 600).isEmpty) }
     func testQueueWithActiveRenderIsWorking() {
         let f = run([proc(10, 1, "/bin/sh", ["sh", "runner.sh"]), proc(11, 10, "/usr/bin/python3", ["python3", "render.py"]), proc(12, 11, "/Applications/Blender.app/Contents/MacOS/Blender", ["Blender", "-b", "-P", "pen.py"])], seconds: 400, rate: [12: 1.5])
-        XCTAssertEqual(f.map(\.kind), [.working]); XCTAssertEqual(f[0].title, "runner.sh"); XCTAssertEqual(f[0].reason, "Working now, with 1 render running.")
+        XCTAssertEqual(f.map(\.kind), [.working]); XCTAssertEqual(f[0].title, "runner.sh"); XCTAssertEqual(f[0].reason, "1 render running")
     }
     func testQueueWaitingIsNotStuck() { XCTAssertEqual(run([proc(10, 1, "/bin/sh", ["sh", "runner.sh"]), proc(11, 10, "/bin/sleep")], seconds: 600).map(\.kind), [.waiting]) }
     func testStalledRenderIsFoundButNotItsQueue() {

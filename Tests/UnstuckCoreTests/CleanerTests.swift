@@ -18,11 +18,11 @@ final class CleanerTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86_400)], ofItemAtPath: p)
     }
     func has(_ rel: String) -> Bool { FileManager.default.fileExists(atPath: home + "/" + rel) }
-    func cleaner(open: [(program: String, path: String)]? = [("x", "/dev/null")]) -> Cleaner { Cleaner(home: home, minimum: 1, openFiles: { open }, installed: { $0 == "com.example.app" }) }
+    func cleaner(open: [(program: String, path: String)]? = [("x", "/dev/null")]) -> Cleaner { Cleaner(home: home, minimum: 1, openFiles: { open }, installed: { $0 == "com.example.app" ? "/Applications/Example.app" : nil }) }
 
     func testClearsPickedCacheAndNothingElse() throws {
         try file("Library/Caches/com.example.app/a/b"); try file("Library/Caches/Other/c"); try file("Documents/d")
-        let c = cleaner(), items = c.scan(), app = try XCTUnwrap(items.first { $0.name == "com.example.app" })
+        let c = cleaner(), items = c.scan(), app = try XCTUnwrap(items.first { $0.name == "Example" })
         XCTAssertTrue(app.suggested); XCTAssertFalse(try XCTUnwrap(items.first { $0.name == "Other" }).suggested)
         XCTAssertGreaterThan(try XCTUnwrap(c.clear(app)), 60_000)
         XCTAssertTrue(has("Library/Caches/com.example.app")); XCTAssertFalse(has("Library/Caches/com.example.app/a"))
@@ -56,6 +56,14 @@ final class CleanerTests: XCTestCase {
         XCTAssertNil(cleaner(open: nil).clear(item), "when open files cannot be listed, nothing is cleared")
         XCTAssertNotNil(cleaner().clear(item)); XCTAssertTrue(has("Library/Application Support/Chat/state.db"))
     }
+    func testCachesOfOneAppAreOneLine() throws {
+        for c in ["Cache", "Code Cache", "GPUCache"] { try file("Library/Application Support/Chat/\(c)/x") }
+        try file("Library/Application Support/Chat/Data/x")
+        let items = cleaner().scan(); XCTAssertEqual(items.map(\.name), ["Chat"]); XCTAssertEqual(items[0].more.count, 2)
+        XCTAssertGreaterThan(try XCTUnwrap(cleaner().clear(items[0])), 190_000)
+        for c in ["Cache", "Code Cache", "GPUCache"] { XCTAssertFalse(has("Library/Application Support/Chat/\(c)/x")) }
+        XCTAssertTrue(has("Library/Application Support/Chat/Data/x"))
+    }
     func testOnlyOldLogsGo() throws {
         try file("Library/Logs/App/old.log", days: 30); try file("Library/Logs/App/new.log", days: 1)
         let c = cleaner(); XCTAssertNotNil(c.clear(try XCTUnwrap(c.scan().first { $0.group == .logs })))
@@ -71,6 +79,9 @@ final class CleanerTests: XCTestCase {
         let new = Snapshot(date: t.addingTimeInterval(10), procs: [p(10, app, 5), p(11, "/Applications/Chat.app/Contents/Frameworks/H.app/Contents/MacOS/H", 5)])
         let top = AppUse.top(new, since: old, me: 501, owner: { _ in 10 })
         XCTAssertEqual(top.count, 1); XCTAssertEqual(top[0].name, "Chat"); XCTAssertEqual(top[0].memory, 400 << 20); XCTAssertEqual(top[0].cpu, 1, accuracy: 0.01); XCTAssertTrue(top[0].canChange)
+        let many = Snapshot(date: t, procs: [p(20, "/x/claude.app/Contents/MacOS/claude", 0), p(21, "/x/claude.app/Contents/MacOS/claude", 0), p(22, "/usr/libexec/a", 0), p(23, "/System/Library/b", 0)])
+        let lines = AppUse.top(many, since: nil, me: 501, owner: { $0 })
+        XCTAssertEqual(Set(lines.map(\.name)), ["Claude Code and its jobs", "macOS services"]); XCTAssertTrue(lines.allSatisfy { $0.memory == 400 << 20 && !$0.canChange })
     }
 
     // MARK: Worktrees
