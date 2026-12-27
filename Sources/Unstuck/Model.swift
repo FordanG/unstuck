@@ -1,0 +1,254 @@
+import AppKit
+import CryptoKit
+import ServiceManagement
+import SwiftUI
+import UnstuckCore
+
+struct KeptItem: Codable, Identifiable, Hashable { var id: String; var title: String }
+struct StoppedItem: Codable, Identifiable, Hashable { var id = UUID(); var title: String; var place: String?; var date: Date; var forced: Bool }
+
+@MainActor
+final class Model: ObservableObject {
+    enum Tab: String, CaseIterable { case stuck = "Stuck", apps = "Apps", storage = "Storage" }
+    enum RowState: Equatable { case stopping, needsForce, failed(String) }
+
+    @Published var findings: [Finding] = []
+    @Published var health = Health.read()
+    @Published var ready = false
+    @Published var rows: [String: RowState] = [:]
+    @Published var kept: [KeptItem] = load("kept") { didSet { save(kept, "kept"); changed?() } }
+    @Published var stopped: [StoppedItem] = load("stopped") { didSet { save(stopped, "stopped") } }
+    @Published var tab = Tab.stuck { didSet { if tab == .apps { schedule(after: 0) } } }
+    @Published var apps: [AppUse] = []
+    /// Processes that were slowed down, by app or job name. Saved so they can be put back even after a crash.
+    @Published var slowed: [String: [ProcID]] = [:] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(slowed), forKey: "slowed") } }
+    lazy var storage = StorageModel()
+    @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @Published var loginError: String?
+
+    /// Called whenever the number in the menu bar may have changed.
+    var changed: (() -> Void)?
+    /// Checks more often while someone is looking.
+    var watching = false { didSet { if watching, !oldValue { schedule(after: 0) } } }
+
+    private let worker: Worker
+    init(limits: Limits = Limits()) { worker = Worker(limits: limits) }
+    private let queue = DispatchQueue(label: "unstuck.scan", qos: .utility)
+    private var timer: Timer?
+    private var scanning = false
+    private var hungSince: [Int32: Date] = [:]
+    private let started = Date()
+
+    private func isKept(_ f: Finding) -> Bool { kept.contains { $0.id == Self.key(f) } }
+    var attention: [Finding] { findings.filter { $0.needsAttention && !isKept($0) } }
+    var fine: [Finding] { findings.filter { !$0.needsAttention && !isKept($0) } }
+    /// Only idle leftovers can be stopped together. Everything else deserves its own decision.
+    var leftovers: [Finding] { attention.filter { $0.kind == .leftover && rows[$0.id] == nil } }
+
+    func start() {
+        // Anything still slowed from last time goes back to normal speed.
+        if let d = UserDefaults.standard.data(forKey: "slowed"), let old = try? JSONDecoder().decode([String: [ProcID]].self, from: d) { old.values.forEach { Pace.set(slow: false, $0) } }
+        slowed = [:]
+        schedule(after: 0)
+    }
+    func finish() { slowed.values.forEach { Pace.set(slow: false, $0) }; slowed = [:] }
+
+    func setSlow(_ on: Bool, _ key: String, _ ids: [ProcID]) {
+        if on { Pace.set(slow: true, ids); slowed[key] = ids } else { Pace.set(slow: false, slowed[key] ?? ids); slowed[key] = nil }
+    }
+
+    /// Asks an app to quit the normal way, so it can offer to save.
+    func quit(_ a: AppUse) {
+        NSRunningApplication(processIdentifier: a.id)?.terminate()
+        schedule(after: 2)
+    }
+
+    private func schedule(after delay: Double) {
+        timer?.invalidate()
+        let t = Timer(timeInterval: max(delay, 0.01), repeats: false) { [weak self] _ in Task { @MainActor in self?.scan() } }
+        t.tolerance = delay * 0.2  // Lets macOS group this with other work, which saves power.
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func scan() {
+        guard !scanning else { return }
+        scanning = true
+        let hung = hungApps(), worker = worker, wantsApps = watching && tab == .apps
+        queue.async {
+            let r = worker.check(hung: hung, wantsApps: wantsApps)
+            Task { @MainActor in
+                if let apps = r.apps { self.apps = apps }
+                self.show(r.findings, r.health)
+                self.scanning = false
+                // The first minute is quick so that old leftovers show up soon after opening.
+                self.schedule(after: self.watching || Date().timeIntervalSince(self.started) < 60 ? 5 : 30)
+            }
+        }
+    }
+
+    private func show(_ new: [Finding], _ h: Health) {
+        let order: [Finding.Kind] = [.notResponding, .stalledRender, .leftover, .paused, .simulator, .working, .waiting]
+        findings = new.sorted { (order.firstIndex(of: $0.kind)!, $0.started) < (order.firstIndex(of: $1.kind)!, $1.started) }
+        rows = rows.filter { id, state in state == .stopping || new.contains { $0.id == id } }
+        health = h
+        if !slowed.isEmpty {
+            let alive = slowed.filter { $0.value.contains { ProcessReader.identity($0.pid) == $0 } }
+            if alive.count != slowed.count { slowed = alive }
+        }
+        if Date().timeIntervalSince(started) > 16 { ready = true }
+        changed?()
+    }
+
+    /// Apps must be unresponsive for ten seconds before they are listed, since short pauses are normal.
+    private func hungApps() -> [Int32: String] {
+        var out: [Int32: String] = [:], now: [Int32: Date] = [:]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != getpid() {
+            guard Responsiveness.isHung(app.processIdentifier) else { continue }
+            let since = hungSince[app.processIdentifier] ?? Date()
+            now[app.processIdentifier] = since
+            if Date().timeIntervalSince(since) >= 10 { out[app.processIdentifier] = app.localizedName ?? "App" }
+        }
+        hungSince = now
+        return out
+    }
+
+    func stop(_ f: Finding, force: Bool = false) {
+        guard rows[f.id] != .stopping else { return }
+        rows[f.id] = .stopping
+        Task.detached {
+            let result = Stopper.stop(f, force: force)
+            await MainActor.run {
+                switch result {
+                case .stopped:
+                    self.rows[f.id] = nil
+                    self.findings.removeAll { $0.id == f.id }
+                    self.stopped = Array(([StoppedItem(title: f.title, place: f.place, date: Date(), forced: force)] + self.stopped).prefix(12))
+                case .stillRunning: self.rows[f.id] = force ? .failed("macOS could not end this. Restarting the Mac will clear it.") : .needsForce
+                case .failed(let why): self.rows[f.id] = .failed(why)
+                }
+                self.changed?()
+                self.schedule(after: 1)
+            }
+        }
+    }
+
+    func stopLeftovers() { leftovers.forEach { stop($0) } }
+    func keep(_ f: Finding) { kept.append(KeptItem(id: Self.key(f), title: [f.title, f.place].compactMap { $0 }.joined(separator: " · "))) }
+    func unkeep(_ k: KeptItem) { kept.removeAll { $0 == k } }
+
+    func setOpensAtLogin(_ on: Bool) {
+        loginError = nil
+        do { on ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() } catch { loginError = "macOS did not allow this. Try System Settings, General, Login Items." }
+        opensAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    /// Commands can contain passwords, so only a fingerprint of them is saved.
+    private static func key(_ f: Finding) -> String { SHA256.hash(data: Data(f.signature.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined() }
+    private static func load<T: Decodable>(_ key: String) -> [T] { UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode([T].self, from: $0) } ?? [] }
+    private func save<T: Encodable>(_ v: [T], _ key: String) { UserDefaults.standard.set(try? JSONEncoder().encode(v), forKey: key) }
+}
+
+/// Does the reading away from the main thread. Only used from the scan queue.
+private final class Worker: @unchecked Sendable {
+    private let detector: Detector
+    private var managed: Set<Int32> = [], checked = Set<ProcID>(), ports: [ProcID: [Int]] = [:]
+    private var previous: Snapshot?
+    init(limits: Limits) { detector = Detector(limits: limits) }
+
+    func check(hung: [Int32: String], wantsApps: Bool) -> (findings: [Finding], apps: [AppUse]?, health: Health) {
+        let now = ProcessReader.snapshot()
+        var found = detector.update(now, managed: managed, hung: hung)
+        // Helper tools are only started when there is something new to ask about.
+        let roots = Set(found.compactMap { $0.targets.first?.id })
+        if !roots.isSubset(of: checked) {
+            managed = System.managedPIDs()
+            found.removeAll { $0.kind != .notResponding && managed.contains($0.rootPID) }
+        }
+        checked = roots
+        let idle = found.filter { $0.kind == .leftover }.flatMap(\.targets), new = idle.filter { ports[$0.id] == nil }
+        ports = ports.filter { k, _ in idle.contains { $0.id == k } }
+        if !new.isEmpty {
+            let seen = System.listeningPorts(new.map(\.pid))
+            for p in new { ports[p.id] = seen[p.pid] ?? [] }
+        }
+        for i in found.indices { found[i].ports = found[i].targets.flatMap { ports[$0.id] ?? [] } }
+        let apps = wantsApps ? AppUse.top(now, since: previous) : nil
+        previous = now
+        return (found, apps, Health.read())
+    }
+}
+
+@MainActor
+final class StorageModel: ObservableObject {
+    @Published var items: [CacheItem] = []
+    @Published var picked = Set<String>()
+    @Published var busy: String?
+    @Published var result: String?
+    @Published var free: Int64 = 0
+    @Published var total: Int64 = 0
+    private var cleaner: Cleaner
+
+    init(cleaner: Cleaner = Cleaner(installed: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil })) { self.cleaner = cleaner; readDisk() }
+
+    var chosen: [CacheItem] { items.filter { picked.contains($0.id) && $0.usedBy == nil && $0.removable } }
+    var chosenSize: UInt64 { chosen.reduce(0) { $0 + $1.size } }
+
+    func readDisk() {
+        let v = try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
+        free = v?.volumeAvailableCapacityForImportantUsage ?? 0; total = Int64(v?.volumeTotalCapacity ?? 0)
+    }
+
+    func scan() {
+        guard busy == nil else { return }
+        busy = "Measuring caches"; result = nil; load()
+    }
+
+    private func load() {
+        let c = cleaner
+        Task.detached(priority: .utility) {
+            let found = c.scan()
+            await MainActor.run {
+                self.items = found
+                self.picked = Set(found.filter { $0.suggested && $0.usedBy == nil }.map(\.id))
+                self.busy = nil; self.readDisk()
+            }
+        }
+    }
+
+    func clear() {
+        let list = chosen, c = cleaner
+        guard busy == nil, !list.isEmpty else { return }
+        busy = "Clearing"
+        Task.detached(priority: .utility) {
+            var freed: UInt64 = 0, skipped: [String] = []
+            for i in list { if let n = c.clear(i) { freed += n } else { skipped.append(i.name) } }
+            let text = "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")), which came into use.")
+            await MainActor.run { self.result = text; self.busy = "Measuring caches"; self.load() }
+        }
+    }
+}
+
+/// Asks the window server whether an app is answering, the same signal behind the spinning cursor.
+/// macOS has no public call for this, so it is looked up at run time and skipped if it is missing.
+enum Responsiveness {
+    private typealias MainConnection = @convention(c) () -> Int32
+    private typealias IsUnresponsive = @convention(c) (Int32, UnsafeRawPointer) -> Bool
+    private typealias PSNForPID = @convention(c) (Int32, UnsafeMutableRawPointer) -> Int32
+    private static func find<T>(_ name: String, _ lib: String, _: T.Type) -> T? {
+        guard let h = dlopen(lib, RTLD_LAZY), let s = dlsym(h, name) else { return nil }
+        return unsafeBitCast(s, to: T.self)
+    }
+    private static let sky = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+    private static let main = find("CGSMainConnectionID", sky, MainConnection.self)
+    private static let hung = find("CGSEventIsAppUnresponsive", sky, IsUnresponsive.self)
+    private static let psn = find("GetProcessForPID", "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", PSNForPID.self)
+    static var available: Bool { main != nil && hung != nil && psn != nil }
+
+    static func isHung(_ pid: Int32) -> Bool {
+        guard let main, let hung, let psn else { return false }
+        var serial: (UInt32, UInt32) = (0, 0)
+        guard psn(pid, &serial) == 0 else { return false }
+        return hung(main(), &serial)
+    }
+}
