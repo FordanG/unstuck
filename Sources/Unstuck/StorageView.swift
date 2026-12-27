@@ -8,7 +8,7 @@ struct StorageView: View {
     private func gb(_ b: Int64) -> String { "\(b / 1_000_000_000) GB" }
 
     private var note: String {
-        if model.clearing { return "Clearing \(Words.bytes(model.chosenSize))" }
+        if let p = model.progress { return p.stopping ? "Stopping" : "Cleared \(Words.bytes(p.freed)) of \(Words.bytes(p.total)). Now \(p.name)." }
         if let r = model.result { return r }
         if model.measuring { return "Measuring caches" }
         return model.chosen.isEmpty ? "of \(gb(model.total))" : "of \(gb(model.total)). \(Words.bytes(model.chosenSize)) is ticked to clear."
@@ -17,13 +17,17 @@ struct StorageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Headline(title: "\(gb(model.free)) free", note: note) {
-                if model.measuring || model.clearing { ProgressView().controlSize(.small) }
+                if model.measuring { ProgressView().controlSize(.small) }
+                else if let p = model.progress { Button("Stop") { model.stopClearing() }.disabled(p.stopping).help("What is already deleted stays deleted") }
                 else {
                     Button { model.scan() } label: { Image(systemName: "arrow.clockwise") }.help("Check again").accessibilityLabel("Check again").disabled(model.busy)
                     Button("Clear \(Words.bytes(model.chosenSize))") { confirm = true }.buttonStyle(.borderedProminent).disabled(model.chosen.isEmpty || confirm)
                 }
             }
-            DiskBar(total: model.total, free: model.free, picked: Int64(model.chosenSize)).padding(.horizontal, 16).padding(.bottom, 14)
+            Group {
+                if let p = model.progress { ProgressView(value: min(Double(p.freed), Double(p.total)), total: Double(max(p.total, 1))).accessibilityLabel("Clearing") }
+                else { DiskBar(total: model.total, free: model.free, picked: Int64(model.chosenSize)) }
+            }.frame(height: 8).padding(.horizontal, 16).padding(.bottom, 14)
             if confirm {
                 Ask(question: "Delete \(Words.count(model.chosen.count, "item")) for good? They do not go to the Trash.", yes: "Delete", cancel: { confirm = false }) { confirm = false; model.clear() }
                     .padding(.horizontal, 16).padding(.bottom, 14)

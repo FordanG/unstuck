@@ -90,11 +90,21 @@ final class Model: ObservableObject {
         }
     }
 
-    private func show(_ new: [Finding], _ h: Health) {
+    #if DEBUG
+    /// Tests only ever see, and so can only ever stop, the job they started themselves.
+    var only: Int32?
+    #endif
+
+    private func show(_ all: [Finding], _ h: Health) {
+        var new = all
+        #if DEBUG
+        if let only { new = all.filter { $0.rootPID == only } }
+        #endif
         let order: [Finding.Kind] = [.notResponding, .stalledRender, .leftover, .staleNode, .paused, .simulator, .working, .waiting]
         findings = new.sorted { (order.firstIndex(of: $0.kind)!, $0.started) < (order.firstIndex(of: $1.kind)!, $1.started) }
         rows = rows.filter { id, state in state == .stopping || new.contains { $0.id == id } }
         health = h
+        if tab == .storage { storage.free = Int64(h.diskFree) }  // Both places show the same number.
         if !slowed.isEmpty {
             let alive = slowed.filter { $0.value.contains { ProcessReader.identity($0.pid) == $0 } }
             if alive.count != slowed.count { slowed = alive }
@@ -188,6 +198,13 @@ private final class Worker: @unchecked Sendable {
     }
 }
 
+/// Lets the window stop work that runs elsewhere.
+final class Flag: @unchecked Sendable {
+    private let lock = NSLock(); private var on = false
+    var isSet: Bool { lock.withLock { on } }
+    func set() { lock.withLock { on = true } }
+}
+
 @MainActor
 final class StorageModel: ObservableObject {
     @Published var items: [CacheItem] = []
@@ -195,7 +212,9 @@ final class StorageModel: ObservableObject {
     @Published var measuring = false
     /// Worktrees and simulators take longer, so they arrive after the caches.
     @Published var checkingProjects = false
-    @Published var clearing = false
+    struct Progress: Equatable { var name: String, freed: UInt64, total: UInt64, stopping = false }
+    /// Set while clearing.
+    @Published var progress: Progress?
     @Published var result: String?
     @Published var free: Int64 = 0
     @Published var total: Int64 = 0
@@ -212,6 +231,8 @@ final class StorageModel: ObservableObject {
             .map { (try? URL(fileURLWithPath: $0).resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? $0 }  // The name as it is really written.
     }
 
+    var clearing: Bool { progress != nil }
+    private var stop = Flag()
     var busy: Bool { measuring || checkingProjects || clearing }
     var chosen: [CacheItem] { items.filter { picked.contains($0.id) && $0.available } }
     var chosenSize: UInt64 { chosen.reduce(0) { $0 + $1.size } }
@@ -248,16 +269,37 @@ final class StorageModel: ObservableObject {
         }
     }
 
+    /// Items leave the list as they go, so there is no need to measure everything again afterwards.
     func clear() {
-        let list = chosen, c = cleaner
-        guard !measuring, !clearing, !list.isEmpty else { return }
-        clearing = true; result = nil
-        Task.detached(priority: .utility) {
-            var freed: UInt64 = 0, skipped: [String] = []
-            for i in list { if let n = c.clear(i) { freed += n } else { skipped.append(i.name) } }
-            let text = "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")), now in use or changed.")
-            await MainActor.run { self.result = text; self.clearing = false; self.load() }
+        let list = chosen, c = cleaner, total = chosenSize, stop = Flag()
+        guard !measuring, !clearing, let first = list.first else { return }
+        self.stop = stop; result = nil
+        progress = Progress(name: first.name, freed: 0, total: total)
+        Task.detached(priority: .userInitiated) {
+            var freed: UInt64 = 0, skipped: [String] = [], shown = Date()
+            for i in list where !stop.isSet {
+                let before = freed
+                await MainActor.run { self.show(i.name, before) }
+                let n = c.clear(i) { now in
+                    if Date().timeIntervalSince(shown) > 0.25 { shown = Date(); Task { @MainActor in self.show(i.name, before + now) } }
+                    return !stop.isSet
+                }
+                if let n { freed += n; await MainActor.run { self.cleared(i, n) } } else { skipped.append(i.name) }
+            }
+            let text = (stop.isSet ? "Stopped. " : "") + "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")), now in use or changed.")
+            await MainActor.run { self.result = text; self.progress = nil; self.readDisk() }
         }
+    }
+    func stopClearing() { stop.set(); progress?.stopping = true }
+
+    private func show(_ name: String, _ freed: UInt64) {
+        guard progress != nil else { return }
+        progress?.name = name; progress?.freed = max(freed, progress?.freed ?? 0)
+    }
+    private func cleared(_ i: CacheItem, _ freed: UInt64) {
+        guard let at = items.firstIndex(where: { $0.id == i.id }) else { return }
+        let left = i.size - min(freed, i.size)
+        if left < 20 << 20 { items.remove(at: at); picked.remove(i.id) } else { items[at].size = left }
     }
 
     // MARK: Ticking a whole group

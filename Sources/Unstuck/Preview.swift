@@ -44,7 +44,10 @@ enum Preview {
         apps.apps = [("Google Chrome", 6.1, 0.8, true), ("Visual Studio Code", 2.4, 0.3, true), ("Slack", 1.2, 0.1, true), ("Safari", 0.9, 0.0, true), ("Spotify", 0.4, 0.0, true)].enumerated().map { n, a in AppUse(id: Int32(n + 50), name: a.0, path: "/Applications/\(a.0).app/x", memory: UInt64(a.1 * 1_073_741_824), cpu: a.2, procs: [ProcID(pid: 1, start: 0)], hold: a.3 ? nil : .system) }
         apps.slowed["Slack"] = []
         let store = Model(sample: []); store.tab = .storage; store.storage = .sample()
-        for (name, model, dark, size) in [("apps-light", apps, false, NSSize(width: 420, height: 560)), ("storage-light", store, false, NSSize(width: 520, height: 960)), ("storage-dark", store, true, NSSize(width: 420, height: 560)), ("full-light", full, false, NSSize(width: 520, height: 900)), ("full-dark", full, true, NSSize(width: 420, height: 900)), ("quiet-light", quiet, false, NSSize(width: 420, height: 540))] {
+        let going = Model(sample: []); going.tab = .storage; going.storage = .sample(); going.storage.open = [.developer]
+        going.storage.progress = .init(name: "Xcode build data", freed: 4_400_000_000, total: going.storage.chosenSize)
+        let many = Model(sample: (0..<10).map { sample(.leftover, "Python worker \($0)", "my-film", idle, hours: 20, mb: 49) })
+        for (name, model, dark, size) in [("many-light", many, false, NSSize(width: 420, height: 540)), ("clearing-light", going, false, NSSize(width: 420, height: 560)), ("clearing-dark", going, true, NSSize(width: 520, height: 700)), ("apps-light", apps, false, NSSize(width: 420, height: 560)), ("storage-light", store, false, NSSize(width: 520, height: 960)), ("storage-dark", store, true, NSSize(width: 420, height: 560)), ("full-light", full, false, NSSize(width: 520, height: 900)), ("full-dark", full, true, NSSize(width: 420, height: 900)), ("quiet-light", quiet, false, NSSize(width: 420, height: 540))] {
             shoot(model, name, dark: dark, size, to: folder)
         }
     }
@@ -55,12 +58,13 @@ enum ClickTest {
     static func run() {
         let pid = Int32(Shell.run("/bin/sh", ["-c", "(exec /usr/bin/perl -e 'sleep 120') >/dev/null 2>&1 & echo $!"]).out.trimmingCharacters(in: .whitespacesAndNewlines))!
         var l = Limits(); l.leftoverIdle = 6
-        let m = Model(limits: l); NSApplication.shared.setActivationPolicy(.accessory)
+        let m = Model(limits: l); m.only = pid; NSApplication.shared.setActivationPolicy(.accessory)
         let w = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 420, height: 540), styleMask: [.titled], backing: .buffered, defer: false)
         w.contentView = NSHostingView(rootView: ContentView(model: m).frame(width: 420, height: 540)); w.orderFront(nil)
         func spin(_ s: Double, until ok: () -> Bool) { let e = Date().addingTimeInterval(s); while Date() < e, !ok() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) } }
         m.start(); spin(25) { m.attention.first?.rootPID == pid }
         print("listed: \(m.attention.map(\.rootPID) == [pid])"); spin(1) { false }
+        guard m.attention.map(\.rootPID) == [pid] else { kill(pid, SIGKILL); return print("not clicked, since the test job is not listed") }
         click(339, 124, in: w)
         spin(8) { m.stopped.first != nil && ProcessReader.identity(pid) == nil }
         print("stopped by click: \(ProcessReader.identity(pid) == nil), in Recently stopped: \(m.stopped.first?.title ?? "none")")

@@ -35,6 +35,7 @@ It also lists git worktrees and simulators with their size and last use. These a
 - Processes of macOS and other users are never stopped. Claude is left alone as well, so that coding sessions are not cut off.
 - Only a fixed set of cache folders in your home folder can be emptied, and links are never followed.
 - A cache that any program has open is locked. This is checked again right before clearing.
+- Clearing shows what is being deleted and how far it is, and you can stop it at any point.
 - Folders that look like caches but hold more are left out, such as JetBrains and Android Studio (edit history) and Poetry (Python environments).
 - Worktrees are removed by git and simulators by Xcode's own tool, after checking again. A worktree's branch stays in the repository.
 - Passwords and tokens in commands are hidden.

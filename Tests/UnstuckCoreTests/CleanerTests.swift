@@ -64,6 +64,23 @@ final class CleanerTests: XCTestCase {
         for c in ["Cache", "Code Cache", "GPUCache"] { XCTAssertFalse(has("Library/Application Support/Chat/\(c)/x")) }
         XCTAssertTrue(has("Library/Application Support/Chat/Data/x"))
     }
+    func testReportsProgressAndCanBeStopped() throws {
+        for n in 0..<10 { try file("Library/Caches/com.example.app/d\(n)/x") }
+        let c = cleaner(), app = try XCTUnwrap(c.scan().first)
+        var seen: [UInt64] = []
+        let freed = try XCTUnwrap(c.clear(app) { seen.append($0); return seen.count < 3 })
+        XCTAssertEqual(seen.count, 3); XCTAssertEqual(seen, seen.sorted()); XCTAssertEqual(freed, seen.last)
+        XCTAssertEqual((0..<10).filter { has("Library/Caches/com.example.app/d\($0)/x") }.count, 7)
+        XCTAssertEqual(c.clear(app), app.size - freed)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home + "/Library/Caches/com.example.app"), [])
+    }
+    func testCountsOnlySpaceThatComesBack() throws {
+        try file("Library/Caches/com.example.app/a"); try file("Documents/kept")
+        try FileManager.default.linkItem(atPath: home + "/Library/Caches/com.example.app/a", toPath: home + "/Library/Caches/com.example.app/b")
+        try FileManager.default.linkItem(atPath: home + "/Documents/kept", toPath: home + "/Library/Caches/com.example.app/c")
+        let c = cleaner(), app = try XCTUnwrap(c.scan().first)
+        XCTAssertEqual(c.clear(app), 64 << 10); XCTAssertTrue(has("Documents/kept")); XCTAssertFalse(has("Library/Caches/com.example.app/c"))
+    }
     func testOnlyOldLogsGo() throws {
         try file("Library/Logs/App/old.log", days: 30); try file("Library/Logs/App/new.log", days: 1)
         let c = cleaner(); XCTAssertNotNil(c.clear(try XCTUnwrap(c.scan().first { $0.group == .logs })))

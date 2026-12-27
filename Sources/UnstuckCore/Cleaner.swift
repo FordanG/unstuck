@@ -149,7 +149,8 @@ public struct Cleaner: Sendable {
     private static func ago(_ d: Date?) -> String { d.map { ", last used \(Words.span(Date().timeIntervalSince($0))) ago" } ?? "" }
 
     /// Deletes what is inside the item and keeps its folder. Returns the bytes removed, or nil when it was refused.
-    public func clear(_ item: CacheItem) -> UInt64? {
+    /// `step` hears how much is gone so far, after every file, and stops the work by returning false.
+    public func clear(_ item: CacheItem, step: (UInt64) -> Bool = { _ in true }) -> UInt64? {
         if item.group == .worktrees {
             guard item.path.hasPrefix(home + "/"), user(of: item.path, openFiles()) == nil else { return nil }
             let size = Self.size(item.path)
@@ -160,21 +161,43 @@ public struct Cleaner: Sendable {
             let size = Self.size(d.path)
             return simctl(["delete", d.id]) ? size : nil
         }
-        let freed = ([item.path] + item.more).map { clearFolder($0, item) }
-        return freed.allSatisfy { $0 == nil } ? nil : freed.reduce(0) { $0 + ($1 ?? 0) }
-    }
-
-    private func clearFolder(_ path: String, _ item: CacheItem) -> UInt64? {
-        guard item.removable, isAllowed(path) else { return nil }
+        guard item.removable else { return nil }
+        var freed: UInt64 = 0, going = true, refused = true
         if item.group == .logs {
-            return oldLogs().reduce(0) { unlink($1.path) == 0 ? $0 + $1.size : $0 }
+            guard isAllowed(item.path) else { return nil }
+            for l in oldLogs() where going && unlink(l.path) == 0 { freed += l.size; going = step(freed) }
+            return freed
         }
         // Checked again here, since an app may have opened after the list was made.
-        guard user(of: path, openFiles()) == nil else { return nil }
-        let before = Self.size(path)
-        for child in (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? [] { try? FileManager.default.removeItem(atPath: path + "/" + child) }
-        let after = Self.size(path)
-        return before > after ? before - after : 0
+        let open = openFiles()
+        for path in [item.path] + item.more where going && isAllowed(path) && user(of: path, open) == nil {
+            refused = false
+            going = Self.empty(path) { freed += $0; return step(freed) }
+        }
+        return refused ? nil : freed
+    }
+
+    /// Deletes everything below `path` in one pass, without following links or leaving the disk. False when it was stopped.
+    private static func empty(_ path: String, _ gone: (UInt64) -> Bool) -> Bool {
+        guard let c = strdup(path) else { return true }
+        defer { free(c) }
+        var argv: [UnsafeMutablePointer<CChar>?] = [c, nil]
+        guard let f = fts_open(&argv, FTS_PHYSICAL | FTS_XDEV | FTS_NOCHDIR, nil) else { return true }
+        defer { fts_close(f) }
+        while let e = fts_read(f) {
+            guard e.pointee.fts_level > 0, let p = e.pointee.fts_path else { continue }
+            switch Int32(e.pointee.fts_info) {
+            case FTS_D, FTS_DNR, FTS_ERR, FTS_DC: continue
+            case FTS_DP: rmdir(p)
+            default:
+                // A file with several names only gives its space back with the last one, so those are looked at again.
+                var st = e.pointee.fts_statp.pointee
+                if st.st_nlink > 1 { lstat(p, &st) }
+                let size = st.st_nlink < 2 ? UInt64(st.st_blocks) * 512 : 0
+                if unlink(p) == 0, !gone(size) { return false }
+            }
+        }
+        return true
     }
 
     /// True only for the exact folders this app may empty, reached without following a link.
