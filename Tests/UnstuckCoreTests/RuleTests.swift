@@ -53,4 +53,16 @@ final class RuleTests: XCTestCase {
         }
     }
     func testText() { XCTAssertEqual(Words.span(61), "1 minute"); XCTAssertEqual(Words.span(7200), "2 hours"); XCTAssertEqual(Words.span(300_000), "3 days") }
+    func testForgottenDevServerIsListedButToolServersAreNot() {
+        let term = proc(9, 1, "/Applications/Terminal.app/Contents/MacOS/Terminal"), node = "/opt/homebrew/bin/node"
+        let f = run([term, proc(8, 9, "/bin/zsh", ["-zsh"]), proc(10, 8, node, ["node", "/x/npm", "run", "dev"]), proc(11, 10, node, ["node", "/x/vite.js"])], seconds: 320)
+        XCTAssertEqual(f.map(\.kind), [.staleNode]); XCTAssertEqual(f[0].title, "vite.js"); XCTAssertEqual(f[0].targets.map(\.pid), [10, 11]); XCTAssertTrue(f[0].reason.contains("Terminal"))
+        XCTAssertTrue(run([term, proc(10, 9, node, ["node", "vite.js"], age: 3600)], seconds: 320).isEmpty)
+        XCTAssertTrue(run([term, proc(10, 9, node, ["node", "vite.js"])], seconds: 320, rate: [10: 0.05]).isEmpty)
+        XCTAssertTrue(run([term, proc(10, 9, node, ["npm", "exec", "some-mcp@latest"]), proc(11, 10, node, ["node", "x"])], seconds: 320).isEmpty)
+    }
+    func testSecretsAreHidden() {
+        XCTAssertEqual(Rules.hideSecrets(["node", "--header", "Authorization: Bearer abc", "--token", "s3", "--api-key=k", "PASSWORD=p", "a.ts"]), ["node", "--header", "Authorization: Bearer •••", "--token", "•••", "--api-key=•••", "PASSWORD=•••", "a.ts"])
+        XCTAssertEqual(Rules.hideSecrets(["x", "Authorization:", "Bearer", "abc", "y"]), ["x", "Authorization:", "•••", "•••", "y"])
+    }
 }

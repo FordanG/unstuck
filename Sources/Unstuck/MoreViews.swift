@@ -99,12 +99,12 @@ struct StorageView: View {
     private func row(_ i: CacheItem) -> some View {
         HStack(alignment: .top, spacing: 8) {
             if i.removable {
-                Toggle(i.name, isOn: Binding(get: { model.picked.contains(i.id) && i.usedBy == nil }, set: { on in if on { model.picked.insert(i.id) } else { model.picked.remove(i.id) } }))
-                    .toggleStyle(.checkbox).labelsHidden().disabled(i.usedBy != nil || model.busy != nil || confirm)
+                Toggle(i.name, isOn: Binding(get: { model.picked.contains(i.id) && i.available }, set: { on in if on { model.picked.insert(i.id) } else { model.picked.remove(i.id) } }))
+                    .toggleStyle(.checkbox).labelsHidden().disabled(!i.available || model.busy != nil || confirm)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(i.name).lineLimit(1).truncationMode(.middle)
-                Text(i.usedBy.map { "In use by \($0). Quit it to clear this." } ?? i.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(i.usedBy.map { "In use by \($0). Quit it to clear this." } ?? i.blocked ?? i.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Text(Words.bytes(i.size)).monospacedDigit()

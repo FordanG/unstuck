@@ -225,6 +225,7 @@ struct Row: View {
         switch f.kind {
         case .leftover: "shippingbox"
         case .stalledRender: "film"
+        case .staleNode: "server.rack"
         case .paused: "pause.circle"
         case .simulator: "iphone"
         case .notResponding: "exclamationmark.octagon"

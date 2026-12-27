@@ -1,6 +1,6 @@
 # Unstuck
 
-A small Mac menu bar app that finds stuck processes, shows what is slowing your Mac down, and clears caches safely. Free and open source, with no tracking, no network access and no dependencies.
+A small Mac menu bar app that finds stuck processes, shows what is slowing your Mac down, and clears caches and old worktrees safely. Free and open source, with no tracking, no network access and no dependencies.
 
 It never stops or deletes anything by itself.
 
@@ -17,6 +17,7 @@ It never stops or deletes anything by itself.
 | Leftover job | A command-line job whose parent has closed and that is idle for 5 minutes, or at once if it is over an hour old and has barely run |
 | Stalled render | Blender without a window, ffmpeg and similar have done no work for 3 minutes |
 | Frozen app | macOS has marked it as not responding for 10 seconds |
+| Stale Node session | A Node, Bun or Deno session has been open for over 6 hours and hardly used, even if something still holds it open. MCP and language servers are left out |
 | Paused job | It has been suspended for 5 minutes |
 | Idle simulator | An iOS simulator has been on for 10 minutes with none of your apps open |
 
@@ -26,6 +27,8 @@ Working jobs, waiting queues and file copies are shown separately, so you know w
 
 **Storage** measures app caches, developer caches and old logs. Caches that are known to be rebuilt are ticked for you. The rest is your choice.
 
+It also lists git worktrees and simulators with their size and last use. These are never ticked for you. A worktree can only be removed when it has no uncommitted changes, no unpushed commits and no ignored files that exist nowhere else, such as a lone `.env`. Otherwise it says what is still in it.
+
 ## Safety
 
 - A process is checked by ID and start time right before it is stopped, so a reused ID is never hit. It is asked to quit first. Force stop is a separate step.
@@ -33,7 +36,9 @@ Working jobs, waiting queues and file copies are shown separately, so you know w
 - Only a fixed set of cache folders in your home folder can be emptied, and links are never followed.
 - A cache that any program has open is locked. This is checked again right before clearing.
 - Folders that look like caches but hold more are left out, such as JetBrains and Android Studio (edit history) and Poetry (Python environments).
-- Cleared caches do not go to the Trash.
+- Worktrees are removed by git and simulators by Xcode's own tool, after checking again. A worktree's branch stays in the repository.
+- Passwords and tokens in commands are hidden.
+- Nothing that is cleared goes to the Trash.
 
 ## Install
 

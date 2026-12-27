@@ -44,6 +44,26 @@ public enum Rules {
         p.name == "launchd_sim" || p.path.contains("/CoreSimulator/") || p.path.contains(".simruntime/")
     }
 
+    static func isNode(_ p: Proc) -> Bool { ["node", "bun", "deno"].contains(p.name.lowercased()) && !isInsideApp(p) }
+    /// MCP and language servers wait quietly for the app that started them.
+    static func isToolServer(_ p: Proc) -> Bool {
+        p.args.contains { a in let l = a.lowercased(); return l.contains("mcp") || l.contains("--stdio") || l.contains("language-server") || l.contains("langserver") || l.contains("tsserver") }
+    }
+
+    /// Commands can contain passwords and tokens, which should not appear on screen.
+    static func hideSecrets(_ args: [String]) -> [String] {
+        var out: [String] = [], hideNext = false
+        for a in args {
+            let l = a.lowercased(), sensitive = ["token", "secret", "password", "passwd", "api-key", "api_key", "apikey", "authorization", "bearer"].contains { l.contains($0) }
+            if hideNext { out.append("•••"); hideNext = l == "bearer" || l.hasSuffix("authorization:"); continue }
+            guard sensitive else { out.append(a); continue }
+            if let r = a.range(of: "bearer ", options: .caseInsensitive) { out.append(a[..<r.upperBound] + "•••") }
+            else if let i = a.firstIndex(where: { $0 == "=" || $0 == ":" }), a.index(after: i) < a.endIndex { out.append(a[...i] + "•••") }
+            else { out.append(a); hideNext = a.hasPrefix("-") || l == "bearer" || l.hasSuffix("authorization:") }
+        }
+        return out
+    }
+
     /// Processes that must never be signalled, whatever the list says.
     public static func isProtected(_ p: Proc, me: UInt32 = getuid(), own: Int32 = getpid()) -> Bool {
         if p.pid <= 1 || p.pid == own || p.uid != me { return true }

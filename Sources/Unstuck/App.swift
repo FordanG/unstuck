@@ -21,7 +21,7 @@ enum Main {
     /// Prints the caches the app would offer, without deleting anything.
     static func listStorage() {
         for i in Cleaner(installed: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }).scan() {
-            print("\(i.usedBy != nil ? "in use" : i.suggested ? "ticked" : "-")\t\(Words.bytes(i.size))\t\(i.group.rawValue)\t\(i.name)\(i.usedBy.map { "\t(\($0))" } ?? "")")
+            print("\(i.usedBy != nil ? "in use" : i.blocked != nil ? "blocked" : i.suggested ? "ticked" : "-")\t\(Words.bytes(i.size))\t\(i.group.rawValue)\t\(i.name)\t\(i.usedBy.map { "(\($0))" } ?? i.blocked ?? (i.group == .worktrees ? i.note : ""))")
         }
     }
 

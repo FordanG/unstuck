@@ -8,6 +8,8 @@ public struct Limits: Sendable {
     /// Old leftovers that have barely run since they started are listed after this much watching.
     public var quickLook: Double = 14
     public var quickAge: Double = 3600
+    /// Node sessions that still have a parent are only listed after this long.
+    public var nodeAge: Double = 6 * 3600
     public var renderStall: Double = 180
     public var pausedFor: Double = 300
     public var simulatorIdle: Double = 600
@@ -16,7 +18,7 @@ public struct Limits: Sendable {
 }
 
 public struct Finding: Identifiable, Sendable {
-    public enum Kind: String, Sendable { case leftover, stalledRender, paused, simulator, notResponding, working, waiting }
+    public enum Kind: String, Sendable { case leftover, staleNode, stalledRender, paused, simulator, notResponding, working, waiting }
     public let id: String
     public let kind: Kind
     public let title: String
@@ -98,12 +100,12 @@ public final class Detector: @unchecked Sendable {
             guard kind == .simulator || safe.first?.pid == root.pid else { return }
             let dir = kind == .simulator || kind == .notResponding ? nil : folder(named.pid)
             let name = title ?? Rules.title(named)
-            let command = named.args.isEmpty ? named.path : named.args.joined(separator: " ")
+            let command = named.args.isEmpty ? named.path : Rules.hideSecrets(named.args).joined(separator: " ")
             out.append(Finding(id: "\(kind.rawValue)-\(root.pid)-\(root.id.start)", kind: kind, title: name, place: Rules.place(dir), folder: dir,
                                reason: reason, command: command, targets: kind == .simulator ? targets : safe,
                                started: Date(timeIntervalSince1970: root.id.start), memory: targets.reduce(0) { $0 + $1.memory },
                                cpu: treeShare(targets), simulator: simulator,
-                               signature: simulator.map { "simulator|" + $0 } ?? "\(name)|\(dir ?? "")|\(command)"))
+                               signature: simulator.map { "simulator|" + $0 } ?? "\(name)|\(dir ?? "")|\(named.args.joined(separator: " "))"))
             used.formUnion(targets.map(\.pid))
         }
 
@@ -163,7 +165,20 @@ public final class Detector: @unchecked Sendable {
             }
         }
 
-        // 6. Jobs that are doing real work, so it is clear what to leave alone.
+        // 6. Old Node sessions that are still attached to something, such as a forgotten development server.
+        for p in mine where p.ppid != 1 && Rules.isNode(p) && !used.contains(p.pid) && !managed.contains(p.pid) {
+            guard let m = seen[p.id], let parent = s.procs[p.ppid], !Rules.isNode(parent) else { continue }
+            let t = s.tree(p.pid), age = s.date.timeIntervalSince1970 - p.id.start - m.slept
+            // Tool servers belong to the app that talks to them and are meant to wait.
+            if t.contains(where: { Rules.isToolServer($0) || Rules.isProtected($0, me: me) || used.contains($0.pid) }) { continue }
+            let lifetime = t.reduce(0) { $0 + $1.cpuSeconds } / max(age, 1)
+            if age >= limits.nodeAge, lifetime < limits.idleShare, s.date.timeIntervalSince(m.lastActive) >= limits.leftoverIdle {
+                let app = s.ancestors(of: p.pid).first { !Rules.isJob($0) && !["login", "npm", "disclaimer"].contains($0.name) }
+                add(.staleNode, t, named: t.last { Rules.isNode($0) } ?? p, reason: "Open for a long time and hardly used\(app.map { ". It was started from \(AppUse.appName($0))" } ?? "").")
+            }
+        }
+
+        // 7. Jobs that are doing real work, so it is clear what to leave alone.
         var roots: [Int32: Bool] = [:]
         for p in mine where (share[p.pid] ?? 0) >= limits.busyShare && Rules.isJob(p) && !Rules.isSimulator(p) && !used.contains(p.pid) {
             var root = p

@@ -88,7 +88,7 @@ final class Model: ObservableObject {
     }
 
     private func show(_ new: [Finding], _ h: Health) {
-        let order: [Finding.Kind] = [.notResponding, .stalledRender, .leftover, .paused, .simulator, .working, .waiting]
+        let order: [Finding.Kind] = [.notResponding, .stalledRender, .leftover, .staleNode, .paused, .simulator, .working, .waiting]
         findings = new.sorted { (order.firstIndex(of: $0.kind)!, $0.started) < (order.firstIndex(of: $1.kind)!, $1.started) }
         rows = rows.filter { id, state in state == .stopping || new.contains { $0.id == id } }
         health = h
@@ -191,7 +191,7 @@ final class StorageModel: ObservableObject {
 
     init(cleaner: Cleaner = Cleaner(installed: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil })) { self.cleaner = cleaner; readDisk() }
 
-    var chosen: [CacheItem] { items.filter { picked.contains($0.id) && $0.usedBy == nil && $0.removable } }
+    var chosen: [CacheItem] { items.filter { picked.contains($0.id) && $0.available } }
     var chosenSize: UInt64 { chosen.reduce(0) { $0 + $1.size } }
 
     func readDisk() {
@@ -201,7 +201,7 @@ final class StorageModel: ObservableObject {
 
     func scan() {
         guard busy == nil else { return }
-        busy = "Measuring caches"; result = nil; load()
+        busy = "Measuring"; result = nil; load()
     }
 
     private func load() {
@@ -210,7 +210,7 @@ final class StorageModel: ObservableObject {
             let found = c.scan()
             await MainActor.run {
                 self.items = found
-                self.picked = Set(found.filter { $0.suggested && $0.usedBy == nil }.map(\.id))
+                self.picked = Set(found.filter { $0.suggested && $0.available }.map(\.id))
                 self.busy = nil; self.readDisk()
             }
         }
@@ -223,8 +223,8 @@ final class StorageModel: ObservableObject {
         Task.detached(priority: .utility) {
             var freed: UInt64 = 0, skipped: [String] = []
             for i in list { if let n = c.clear(i) { freed += n } else { skipped.append(i.name) } }
-            let text = "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")), which came into use.")
-            await MainActor.run { self.result = text; self.busy = "Measuring caches"; self.load() }
+            let text = "Cleared \(Words.bytes(freed))." + (skipped.isEmpty ? "" : " Skipped \(skipped.joined(separator: ", ")). They changed or came into use.")
+            await MainActor.run { self.result = text; self.busy = "Measuring"; self.load() }
         }
     }
 }

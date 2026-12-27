@@ -72,4 +72,55 @@ final class CleanerTests: XCTestCase {
         let top = AppUse.top(new, since: old, me: 501, owner: { _ in 10 })
         XCTAssertEqual(top.count, 1); XCTAssertEqual(top[0].name, "Chat"); XCTAssertEqual(top[0].memory, 400 << 20); XCTAssertEqual(top[0].cpu, 1, accuracy: 0.01); XCTAssertTrue(top[0].canChange)
     }
+
+    // MARK: Worktrees
+
+    @discardableResult func git(_ dir: String, _ args: String...) -> Int32 {
+        Shell.run("/usr/bin/git", ["-C", home + "/" + dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"] + args).status
+    }
+    /// A repo with a remote and one clean, pushed worktree at `code/tree`.
+    func makeRepo(at main: String = "code/app") throws {
+        try file(main + "/readme"); try Data("node_modules\n.env\n".utf8).write(to: URL(fileURLWithPath: home + "/" + main + "/.gitignore")); try file("remote/x")
+        XCTAssertEqual(git("remote", "init", "-q", "--bare", "r.git"), 0); git(main, "init", "-q", "-b", "main"); git(main, "add", "."); git(main, "commit", "-qm", "a")
+        git(main, "remote", "add", "origin", home + "/remote/r.git"); git(main, "worktree", "add", "-q", "-b", "topic", home + "/code/tree")
+        XCTAssertEqual(git(main, "push", "-q", "origin", "main", "topic"), 0)
+    }
+    func tree(_ c: Cleaner? = nil) throws -> CacheItem { try XCTUnwrap((c ?? cleaner()).scan().first { $0.group == .worktrees }) }
+
+    func testPushedWorktreeCanGoAndItsBranchStays() throws {
+        try makeRepo(); try file("code/tree/node_modules/a/b"); try file("code/app/.env"); try file("code/tree/.env")
+        let t = try tree(); XCTAssertNil(t.blocked); XCTAssertFalse(t.suggested); XCTAssertTrue(t.available)
+        XCTAssertNotNil(cleaner().clear(t)); XCTAssertFalse(has("code/tree")); XCTAssertTrue(has("code/app/readme"))
+        XCTAssertEqual(git("code/app", "rev-parse", "-q", "--verify", "topic"), 0)
+    }
+    func testWorktreesWithUnsavedWorkStay() throws {
+        try makeRepo(); let clean = try tree()
+        func refused(_ words: String, line: UInt = #line) throws {
+            let t = try tree(); XCTAssertTrue(t.blocked?.contains(words) ?? false, t.blocked ?? "not blocked", line: line)
+            XCTAssertNil(cleaner().clear(t), line: line); XCTAssertNil(cleaner().clear(clean), "an old listing must be refused too", line: line); XCTAssertTrue(has("code/tree/readme"), line: line)
+        }
+        try file("code/tree/new.txt"); try refused("1 uncommitted change")
+        git("code/tree", "add", "."); git("code/tree", "commit", "-qm", "b"); try refused("1 commit that is not pushed")
+        git("code/tree", "push", "-q", "origin", "topic"); try file("code/tree/.env"); try refused("found only here, such as .env")
+        try file("code/app/.env", kb: 1); try refused("found only here")
+        try FileManager.default.removeItem(atPath: home + "/code/tree/.env"); git("code/app", "worktree", "lock", home + "/code/tree"); try refused("Locked")
+    }
+    func testWorktreeInUseStaysAndNestedReposAreFound() throws {
+        try makeRepo(at: "code/outer/local/app"); try file("code/outer/z"); git("code/outer", "init", "-q")
+        let busy = cleaner(open: [("node", home + "/code/tree/readme")]), t = try tree(busy)
+        XCTAssertEqual(t.usedBy, "node"); XCTAssertNil(busy.clear(t)); XCTAssertTrue(has("code/tree/readme"))
+    }
+    func testSimulatorsAreRemovedByXcodeAndOnlyWhenOff() throws {
+        let ids = [UUID().uuidString, UUID().uuidString]
+        for (i, id) in ids.enumerated() {
+            try file("Library/Developer/CoreSimulator/Devices/\(id)/data/x")
+            (["name": "Phone \(i)", "state": i == 0 ? 1 : 3, "runtime": "com.apple.CoreSimulator.SimRuntime.iOS-27-2"] as NSDictionary).write(toFile: home + "/Library/Developer/CoreSimulator/Devices/\(id)/device.plist", atomically: true)
+        }
+        final class Calls: @unchecked Sendable { var all: [[String]] = [] }
+        let calls = Calls(), c = Cleaner(home: home, minimum: 1, openFiles: { [("x", "/dev/null")] }, simctl: { calls.all.append($0); return true })
+        let sims = c.scan().filter { $0.group == .simulators }
+        XCTAssertEqual(Set(sims.map(\.name)), ["Phone 0, iOS 27.2", "Phone 1, iOS 27.2"]); XCTAssertFalse(sims.contains { $0.suggested })
+        for s in sims { _ = c.clear(s) }
+        XCTAssertEqual(calls.all, [["delete", ids[0]]])
+    }
 }

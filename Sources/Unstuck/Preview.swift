@@ -27,7 +27,7 @@ enum Preview {
         apps.apps = [("Chrome", 6.1, 0.8, true), ("Slack", 1.2, 0.1, true), ("Finder", 0.9, 0.0, false)].enumerated().map { n, a in AppUse(id: Int32(n + 50), name: a.0, path: "", memory: UInt64(a.1 * 1_073_741_824), cpu: a.2, procs: [ProcID(pid: 1, start: 0)], canChange: a.3) }
         apps.slowed["Slack"] = []
         let store = Model(sample: []); store.tab = .storage; store.storage = .sample()
-        for (name, model, dark, size) in [("apps-light", apps, false, NSSize(width: 420, height: 560)), ("storage-light", store, false, NSSize(width: 520, height: 820)), ("storage-dark", store, true, NSSize(width: 420, height: 560)), ("full-light", full, false, NSSize(width: 520, height: 900)), ("full-dark", full, true, NSSize(width: 420, height: 900)), ("quiet-light", quiet, false, NSSize(width: 420, height: 540))] {
+        for (name, model, dark, size) in [("apps-light", apps, false, NSSize(width: 420, height: 560)), ("storage-light", store, false, NSSize(width: 520, height: 960)), ("storage-dark", store, true, NSSize(width: 420, height: 560)), ("full-light", full, false, NSSize(width: 520, height: 900)), ("full-dark", full, true, NSSize(width: 420, height: 900)), ("quiet-light", quiet, false, NSSize(width: 420, height: 540))] {
             let v = NSHostingView(rootView: ContentView(model: model, openWindow: size.width < 500 ? {} : nil).frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
             w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); w.contentView = v
@@ -79,7 +79,9 @@ extension StorageModel {
         let r = "Rebuilt when you use the app.", d = "Downloaded again when needed."
         m.items = [i("Slack", .apps, 0.9, r, true, "Slack"), i("Google Chrome", .apps, 1.4, r, true), i("Acme Notes", .apps, 0.3, "Not recognised. Clear it only if you know what it is.", false),
                    i("Xcode build data", .developer, 6.2, "The next build of each project takes longer.", true), i("npm downloads", .developer, 1.5, d, true),
-                   i("Logs older than two weeks", .logs, 0.2, "Only useful for looking into old problems.", true), i("Simulators", .look, 10.2, "Contains your test apps and their data. Manage these in Xcode.", false)]
+                   i("Logs older than two weeks", .logs, 0.2, "Only useful for looking into old problems.", true), i("checkout-redesign", .worktrees, 1.3, "From shop-site, last used 45 days ago. Everything in it is pushed.", false),
+                   i("iPhone 18 Pro, iOS 27.2", .simulators, 6.5, "Test apps and their data in it go too, last used 12 days ago.", false)]
+        var held = i("price-test", .worktrees, 0.4, "", false); held.blocked = "From shop-site, last used 63 days ago. Has 5 uncommitted changes."; m.items.append(held)
         m.picked = Set(m.items.filter { $0.suggested && $0.usedBy == nil }.map(\.id)); m.free = 35_000_000_000; m.total = 494_000_000_000
         return m
     }

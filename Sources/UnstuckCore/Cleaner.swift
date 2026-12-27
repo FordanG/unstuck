@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 public struct CacheItem: Identifiable, Sendable {
-    public enum Group: String, CaseIterable, Sendable { case apps = "App caches", developer = "Developer caches", logs = "Old logs", look = "Worth a look" }
+    public enum Group: String, CaseIterable, Sendable { case apps = "App caches", developer = "Developer caches", logs = "Old logs", worktrees = "Git worktrees", simulators = "Simulators", look = "Worth a look" }
     public var id: String { path }
     public let path: String
     public let name: String
@@ -13,8 +13,11 @@ public struct CacheItem: Identifiable, Sendable {
     public var size: UInt64 = 0
     /// Name of a program that is using it now. Such items cannot be cleared.
     public var usedBy: String?
-    public init(path: String, name: String, group: Group, note: String, suggested: Bool, size: UInt64 = 0, usedBy: String? = nil) {
-        self.path = path; self.name = name; self.group = group; self.note = note; self.suggested = suggested; self.size = size; self.usedBy = usedBy
+    /// Why it cannot be removed, for example because it holds unsaved work.
+    public var blocked: String?
+    public var available: Bool { removable && usedBy == nil && blocked == nil }
+    public init(path: String, name: String, group: Group, note: String, suggested: Bool, size: UInt64 = 0, usedBy: String? = nil, blocked: String? = nil) {
+        self.path = path; self.name = name; self.group = group; self.note = note; self.suggested = suggested; self.size = size; self.usedBy = usedBy; self.blocked = blocked
     }
     /// Items that are only pointed out are never deleted by this app.
     public var removable: Bool { group != .look }
@@ -26,12 +29,14 @@ public struct Cleaner: Sendable {
     let minimum: UInt64
     let openFiles: @Sendable () -> [(program: String, path: String)]?
     let installed: @Sendable (String) -> Bool
+    let simctl: @Sendable ([String]) -> Bool
 
     /// `installed` says whether an app with the given bundle identifier is on this Mac.
     public init(home: String = NSHomeDirectory(), minimum: UInt64 = 20 << 20,
                 openFiles: @escaping @Sendable () -> [(program: String, path: String)]? = Cleaner.filesInUse,
-                installed: @escaping @Sendable (String) -> Bool = { _ in false }) {
-        self.home = Self.real(home) ?? home; self.minimum = minimum; self.openFiles = openFiles; self.installed = installed
+                installed: @escaping @Sendable (String) -> Bool = { _ in false },
+                simctl: @escaping @Sendable ([String]) -> Bool = { Shell.run("/usr/bin/xcrun", ["simctl"] + $0, timeout: 60).status == 0 }) {
+        self.home = Self.real(home) ?? home; self.minimum = minimum; self.openFiles = openFiles; self.installed = installed; self.simctl = simctl
     }
 
     // Folders in ~/Library/Caches that hold more than a cache, or that macOS looks after.
@@ -61,8 +66,7 @@ public struct Cleaner: Sendable {
 
     // Trash, Downloads and app containers are left out because reading them makes macOS ask for permission.
     private var look: [Place] {
-        [("Library/Developer/CoreSimulator/Devices", "Simulators", "Contains your test apps and their data. Manage these in Xcode."),
-         ("Library/Developer/Xcode/Archives", "Xcode archives", "Needed to read crash reports from released apps."),
+        [("Library/Developer/Xcode/Archives", "Xcode archives", "Needed to read crash reports from released apps."),
          (".ollama/models", "Ollama models", "Remove models with “ollama rm”."), (".cache/huggingface", "Hugging Face models", "Large downloads that your scripts may rely on."),]
             .map { Place(path: home + "/" + $0.0, name: $0.1, group: .look, note: $0.2, suggested: false) }
     }
@@ -92,18 +96,47 @@ public struct Cleaner: Sendable {
     public func scan() -> [CacheItem] {
         let open = openFiles()
         let logs = Place(path: home + "/Library/Logs", name: "Logs older than two weeks", group: .logs, note: "Only useful for looking into old problems.", suggested: true)
-        return (appCaches + developer + [logs] + look).compactMap { p in
+        let extra = worktrees(open) + simulators()
+        return extra.sorted { $0.size > $1.size } + Parallel.map(appCaches + developer + [logs] + look) { p -> CacheItem? in
             guard p.group == .look ? isFolder(p.path) : isAllowed(p.path) else { return nil }
             let size = p.group == .logs ? oldLogs().reduce(0) { $0 + $1.size } : Self.size(p.path)
             guard size >= max(minimum, p.group == .look ? 1 << 30 : 0) else { return nil }
             var item = CacheItem(path: p.path, name: p.name, group: p.group, note: p.note, suggested: p.suggested, size: size)
             if item.removable, p.group != .logs { item.usedBy = user(of: p.path, open) }
             return item
-        }.sorted { $0.size > $1.size }
+        }.compactMap { $0 }.sorted { $0.size > $1.size }
     }
+
+    private func worktrees(_ open: [(program: String, path: String)]?) -> [CacheItem] {
+        Parallel.map(Worktrees(home: home).all().filter { $0.path.hasPrefix(home + "/") }) { t in
+            let note = "From \((t.repo as NSString).lastPathComponent)\(Self.ago(t.lastUsed)). Everything in it is pushed."
+            var item = CacheItem(path: t.path, name: (t.path as NSString).lastPathComponent, group: .worktrees, note: note, suggested: false, size: Self.size(t.path))
+            item.blocked = t.blocked.map { "From \((t.repo as NSString).lastPathComponent)\(Self.ago(t.lastUsed)). \($0)" }
+            item.usedBy = user(of: t.path, open)
+            return item
+        }
+    }
+
+    private func simulators() -> [CacheItem] {
+        Parallel.map(Simulators.all(home: home)) { d in
+            CacheItem(path: d.path, name: d.name, group: .simulators, note: "Test apps and their data in it go too\(Self.ago(d.lastUsed)).", suggested: false, size: Self.size(d.path), blocked: d.off ? nil : "This simulator is on. Shut it down first.")
+        }.filter { $0.size >= minimum }
+    }
+
+    private static func ago(_ d: Date?) -> String { d.map { ", last used \(Words.span(Date().timeIntervalSince($0))) ago" } ?? "" }
 
     /// Deletes what is inside the item and keeps its folder. Returns the bytes removed, or nil when it was refused.
     public func clear(_ item: CacheItem) -> UInt64? {
+        if item.group == .worktrees {
+            guard item.path.hasPrefix(home + "/"), user(of: item.path, openFiles()) == nil else { return nil }
+            let size = Self.size(item.path)
+            return Worktrees(home: home).remove(item.path) ? size : nil
+        }
+        if item.group == .simulators {
+            guard let d = Simulators.all(home: home).first(where: { $0.path == item.path }), d.off else { return nil }
+            let size = Self.size(d.path)
+            return simctl(["delete", d.id]) ? size : nil
+        }
         guard item.removable, isAllowed(item.path) else { return nil }
         if item.group == .logs {
             return oldLogs().reduce(0) { unlink($1.path) == 0 ? $0 + $1.size : $0 }
