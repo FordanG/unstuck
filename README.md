@@ -60,7 +60,7 @@ There is no ready-made download yet, because macOS blocks downloaded apps that A
 
 ## Weight
 
-Measured on an M4 Pro: about 830 KB on disk, 20 MB of memory while it sits in the menu bar and 35 MB with its window open. It checks every 30 seconds, or every 5 while its window is open.
+Measured on an M4 Pro: about 960 KB on disk, 20 MB of memory while it sits in the menu bar and 35 MB with its window open. It checks every 30 seconds, or every 5 while its window is open.
 
 ## Command line
 
