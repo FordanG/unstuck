@@ -47,7 +47,9 @@ It also lists git worktrees and simulators with their size and last use. These a
 
 ## Install
 
-You need macOS 14 or later and Xcode or its command line tools.
+**[Download Unstuck](https://github.com/FordanG/unstuck/releases/latest/download/Unstuck.dmg)**, open the disk image and drag Unstuck to Applications. It is signed and notarized by Apple, and runs on Apple silicon and Intel Macs with macOS 14 or later.
+
+To build it yourself you need Xcode or its command line tools:
 
 ```bash
 git clone https://github.com/FordanG/unstuck.git
@@ -56,26 +58,25 @@ cd unstuck
 open ~/Applications/Unstuck.app
 ```
 
-There is no ready-made download yet, because macOS blocks downloaded apps that Apple has not notarized.
-
 ## Weight
 
-Measured on an M4 Pro: about 960 KB on disk, 20 MB of memory while it sits in the menu bar and 35 MB with its window open. It checks every 30 seconds, or every 5 while its window is open.
+Measured on an M4 Pro: about 1.9 MB on disk for the download, which covers both kinds of Mac (960 KB if you build it yourself), 20 MB of memory while it sits in the menu bar and 35 MB with its window open. It checks every 30 seconds, or every 5 while its window is open.
 
 ## Command line
 
 ```bash
-~/Applications/Unstuck.app/Contents/MacOS/Unstuck --scan      # list stuck processes
-~/Applications/Unstuck.app/Contents/MacOS/Unstuck --storage   # list caches
+/Applications/Unstuck.app/Contents/MacOS/Unstuck --scan      # list stuck processes
+/Applications/Unstuck.app/Contents/MacOS/Unstuck --storage   # list caches
 ```
 
-Both only list. Neither stops or deletes anything.
+Use `~/Applications` instead if you built it yourself. Both only list. Neither stops or deletes anything.
 
 ## Development
 
 - Shortcuts in the window: Command-1, 2 and 3 switch sections, and Command-R checks again.
 - Tests: `swift test`. They only touch processes and folders they create.
 - Click test: `swift build && .build/debug/Unstuck --click-test`
+- Release: `tools/release.sh` builds, signs and notarizes the disk image. It needs a Developer ID certificate and an App Store Connect key.
 - Limits are in `Sources/UnstuckCore/Detector.swift`, program names in `Rules.swift`, and cache folders in `Cleaner.swift`.
 
 The frozen-app check and the grouping of helpers use macOS functions that Apple does not document. If a macOS update removes them, those parts switch off and the rest keeps working.

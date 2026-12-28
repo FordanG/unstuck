@@ -1,12 +1,15 @@
 #!/bin/bash
 # Builds build/Unstuck.app. Add "install" to copy it to ~/Applications as well.
+# tools/release.sh sets UNIVERSAL and SIGN_IDENTITY to make the public download.
 set -euo pipefail
 cd "$(dirname "$0")"
-swift build -c release -j 6 -Xswiftc -Osize
+FLAGS=(-c release -j 6 -Xswiftc -Osize)
+[ -z "${UNIVERSAL:-}" ] || FLAGS+=(--arch arm64 --arch x86_64)
+swift build "${FLAGS[@]}"
 A=build/Unstuck.app
 rm -rf "$A" build/icon.iconset
 mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" build/icon.iconset
-cp "$(swift build -c release --show-bin-path)/Unstuck" "$A/Contents/MacOS/"
+cp "$(swift build "${FLAGS[@]}" --show-bin-path)/Unstuck" "$A/Contents/MacOS/"
 strip -x "$A/Contents/MacOS/Unstuck"
 swift tools/icon.swift build/icon.png
 for s in 16 32 128 256; do
@@ -28,10 +31,15 @@ cat > "$A/Contents/Info.plist" <<'P'
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>LSUIElement</key><true/>
+<key>LSRequiresNativeExecution</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 P
-codesign --force --sign - "$A"
+if [ -n "${SIGN_IDENTITY:-}" ]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$A"
+else
+  codesign --force --sign - "$A"
+fi
 codesign --verify --strict "$A"
 if [ "${1:-}" = install ]; then
   mkdir -p ~/Applications
