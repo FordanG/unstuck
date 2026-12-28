@@ -168,6 +168,7 @@ struct StatusBar: View {
                 Toggle("Alert Me About Unused Apps", isOn: Binding(get: { model.alertsOn }, set: { model.setAlerts($0) }))
                 if let openWindow { Button("Open Window", action: openWindow) }
                 Link("Unstuck on GitHub", destination: URL(string: "https://github.com/FordanG/unstuck")!)
+                Link("Open Source by Vendrato", destination: URL(string: "https://vendrato.com/open-source/#unstuck")!)
                 Divider()
                 Button("Quit Unstuck") { NSApp.terminate(nil) }
             } label: { Image(systemName: "gearshape") }
