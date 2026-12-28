@@ -27,6 +27,7 @@ cat > "$A/Contents/Info.plist" <<'P'
 <key>CFBundleVersion</key><string>5</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 Vendrato (Gabriel Fordan). Open source under the MIT License.</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

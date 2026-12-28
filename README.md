@@ -1,8 +1,10 @@
 # Unstuck
 
+**An open source product by [Vendrato](https://vendrato.com/open-source/#unstuck).**
+
 A small Mac menu bar app that finds stuck processes, shows what is slowing your Mac down, and clears caches and old worktrees safely. Free and open source, with no tracking, no network access and no dependencies.
 
-It never stops or deletes anything by itself. Made by [Vendrato](https://vendrato.com/open-source/#unstuck).
+It never stops or deletes anything by itself.
 
 | Stuck | Apps | Storage |
 |---|---|---|
@@ -50,7 +52,7 @@ It also lists git worktrees and simulators with their size and last use. These a
 You need macOS 14 or later and Xcode or its command line tools.
 
 ```bash
-git clone https://github.com/FordanG/unstuck.git
+git clone https://github.com/vendratolab/unstuck.git
 cd unstuck
 ./build.sh install
 open ~/Applications/Unstuck.app
@@ -82,4 +84,4 @@ The frozen-app check and the grouping of helpers use macOS functions that Apple 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Copyright (c) 2026 Vendrato (Gabriel Fordan). Unstuck is one of [Vendrato's open source products](https://vendrato.com/open-source/).
