@@ -10,6 +10,7 @@ enum Main {
         let app = NSApplication.shared, delegate = AppDelegate()
         #if DEBUG
         if CommandLine.arguments.contains("--click-test") { ClickTest.run(); ClickTest.clear(); return }
+        if CommandLine.arguments.contains("--app-test") { ClickTest.apps(); return }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count { Preview.render(to: CommandLine.arguments[i + 1]); return }
         if let i = CommandLine.arguments.firstIndex(of: "--snapshot-live"), i + 1 < CommandLine.arguments.count { Preview.live(to: CommandLine.arguments[i + 1]); return }
         if let i = CommandLine.arguments.firstIndex(of: "--hung"), i + 1 < CommandLine.arguments.count { print(Responsiveness.isHung(Int32(CommandLine.arguments[i + 1])!)); return }
@@ -51,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPo
         popover.behavior = .transient; popover.delegate = self
         model.changed = { [weak self] in self?.updateItem() }
         updateItem()
+        model.alerts.show = { [weak self] in self?.model.tab = .apps; self?.showWindow() }
         model.start()
         // Opened by hand: show the window. Opened at login: stay quietly in the menu bar.
         let event = NSAppleEventManager.shared().currentAppleEvent

@@ -28,6 +28,19 @@ enum Preview {
         m.storage.open = [.apps]
         for t in Model.Tab.allCases { m.tab = t; RunLoop.main.run(until: Date().addingTimeInterval(0.3)); shoot(m, "live-\(t.rawValue.lowercased())", dark: false, NSSize(width: 520, height: 900), to: folder) }
     }
+    static func sampleApps() -> [AppUse] {
+        func part(_ n: Int, _ title: String, _ place: String?, _ gb: Double, _ cpu: Double, _ count: Int, hours: Double, quiet: Double = 0) -> AppPart {
+            let start = Date().timeIntervalSince1970 - hours * 3600
+            return AppPart(id: ProcID(pid: Int32(9000 + n), start: start), title: title, place: place, memory: UInt64(gb * 1_073_741_824), cpu: cpu, procs: (0..<count).map { ProcID(pid: Int32(9000 + n + $0), start: start) }, quiet: quiet)
+        }
+        func app(_ n: Int, _ name: String, _ gb: Double, _ cpu: Double, _ count: Int, quiet: Double = 0) -> AppUse { AppUse(name: name, kind: .app, bundle: name == "Preview" ? "/System/Applications/Preview.app" : "/Applications/\(name).app", regular: true, parts: [part(n, name, nil, gb, cpu, count, hours: 30, quiet: quiet)]) }
+        return [app(100, "Google Chrome", 6.1, 0.8, 42),
+                AppUse(name: "Claude Code", kind: .claude, parts: [part(200, "claude", "shop-site", 1.9, 0.6, 12, hours: 3), part(220, "claude", "my-film", 0.8, 0, 7, hours: 75, quiet: 19 * 3600)]),
+                AppUse(name: "macOS services", kind: .system, parts: [part(300, "macOS services", nil, 2.2, 0.1, 160, hours: 90)]),
+                app(400, "Slack", 1.2, 0.1, 9), app(500, "Preview", 0.9, 0, 3, quiet: 5 * 3600),
+                AppUse(name: "Finder", kind: .finder, bundle: "/System/Library/CoreServices/Finder.app", regular: true, parts: [part(600, "Finder", nil, 0.7, 0, 1, hours: 90)]),
+                AppUse(name: "mysqld", kind: .tool, parts: [part(700, "mysqld", nil, 0.44, 0, 1, hours: 90, quiet: 60 * 3600)])]
+    }
     static func render(to folder: String) {
         let idle = "What started it has closed, and it is doing almost nothing."
         let full = Model(sample: [
@@ -41,13 +54,16 @@ enum Preview {
         full.rows["Blender · pen.py"] = .needsForce
         let quiet = Model(sample: [sample(.working, "runner.sh", "my-film", "2 renders running", n: 9, hours: 1, mb: 2100, cpu: 3.4)])
         let apps = Model(sample: []); apps.tab = .apps
-        apps.apps = [("Google Chrome", 6.1, 0.8, true), ("Visual Studio Code", 2.4, 0.3, true), ("Slack", 1.2, 0.1, true), ("Safari", 0.9, 0.0, true), ("Spotify", 0.4, 0.0, true)].enumerated().map { n, a in AppUse(id: Int32(n + 50), name: a.0, path: "/Applications/\(a.0).app/x", memory: UInt64(a.1 * 1_073_741_824), cpu: a.2, procs: [ProcID(pid: 1, start: 0)], hold: a.3 ? nil : .system) }
-        apps.slowed["Slack"] = []
+        apps.apps = sampleApps()
+        apps.unused = ["Preview": apps.apps.first { $0.name == "Preview" }!.parts, "mysqld": apps.apps.first { $0.name == "mysqld" }!.parts]
+        let stuckApp = Model(sample: []); stuckApp.tab = .apps; stuckApp.apps = apps.apps; stuckApp.ending["Slack"] = .needsForce; stuckApp.opened = ["Claude Code"]
+        apps.slowed["Slack"] = []; apps.health.memoryPressure = 1; apps.health.diskFree = 48_000_000_000; apps.health.load = 3
+        let calm = Model(sample: []); calm.apps = apps.apps; calm.unused = apps.unused; calm.health.memoryPressure = 1; calm.health.diskFree = 90_000_000_000
         let store = Model(sample: []); store.tab = .storage; store.storage = .sample()
         let going = Model(sample: []); going.tab = .storage; going.storage = .sample(); going.storage.open = [.developer]
         going.storage.progress = .init(name: "Xcode build data", freed: 4_400_000_000, total: going.storage.chosenSize)
         let many = Model(sample: (0..<10).map { sample(.leftover, "Python worker \($0)", "my-film", idle, hours: 20, mb: 49) })
-        for (name, model, dark, size) in [("many-light", many, false, NSSize(width: 420, height: 540)), ("clearing-light", going, false, NSSize(width: 420, height: 560)), ("clearing-dark", going, true, NSSize(width: 520, height: 700)), ("apps-light", apps, false, NSSize(width: 420, height: 560)), ("storage-light", store, false, NSSize(width: 520, height: 960)), ("storage-dark", store, true, NSSize(width: 420, height: 560)), ("full-light", full, false, NSSize(width: 520, height: 900)), ("full-dark", full, true, NSSize(width: 420, height: 900)), ("quiet-light", quiet, false, NSSize(width: 420, height: 540))] {
+        for (name, model, dark, size) in [("many-light", many, false, NSSize(width: 420, height: 540)), ("clearing-light", going, false, NSSize(width: 420, height: 560)), ("clearing-dark", going, true, NSSize(width: 520, height: 700)), ("apps-light", apps, false, NSSize(width: 420, height: 580)), ("apps-dark", apps, true, NSSize(width: 420, height: 580)), ("parts-light", stuckApp, false, NSSize(width: 420, height: 720)), ("idle-light", calm, false, NSSize(width: 420, height: 540)), ("storage-light", store, false, NSSize(width: 520, height: 960)), ("storage-dark", store, true, NSSize(width: 420, height: 560)), ("full-light", full, false, NSSize(width: 520, height: 900)), ("full-dark", full, true, NSSize(width: 420, height: 900)), ("quiet-light", quiet, false, NSSize(width: 420, height: 540))] {
             shoot(model, name, dark: dark, size, to: folder)
         }
     }
@@ -78,6 +94,59 @@ enum ClickTest {
         NSApp.postEvent(event(.leftMouseUp), atStart: false); w.sendEvent(event(.leftMouseDown))
         if let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date().addingTimeInterval(0.2), inMode: .default, dequeue: true) { w.sendEvent(up) }
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    }
+
+    /// Builds a small app that refuses its first request to quit, then quits it, and force quits it, through the buttons.
+    static func apps() {
+        let fm = FileManager.default, dir = fm.temporaryDirectory.path + "/unstuck-app-\(getpid())", app = dir + "/Unstuck Test.app", bin = app + "/Contents/MacOS"
+        try! fm.createDirectory(atPath: bin, withIntermediateDirectories: true); defer { try? fm.removeItem(atPath: dir) }
+        let code = "import AppKit\nclass D: NSObject, NSApplicationDelegate { func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply { CommandLine.arguments.contains(\"stay\") ? .terminateCancel : .terminateNow } }\nlet big = [UInt8](repeating: 1, count: 150 << 20)\nlet d = D(), a = NSApplication.shared; a.delegate = d; a.setActivationPolicy(.regular); withExtendedLifetime(big) { a.run() }"
+        try! code.write(toFile: dir + "/main.swift", atomically: true, encoding: .utf8)
+        try! (["CFBundleIdentifier": "io.github.fordang.unstuck.test", "CFBundleExecutable": "t", "CFBundleName": "Unstuck Test", "CFBundlePackageType": "APPL"] as NSDictionary).write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
+        guard Shell.run("/usr/bin/swiftc", ["-o", bin + "/t", dir + "/main.swift"], timeout: 90).status == 0 else { return print("test app did not build") }
+        func spin(_ s: Double, until ok: () -> Bool) { let e = Date().addingTimeInterval(s); while Date() < e, !ok() { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) } }
+        for stay in [false, true] {
+            let c = NSWorkspace.OpenConfiguration(); c.activates = false; c.arguments = stay ? ["stay"] : []; c.createsNewApplicationInstance = true
+            var pid: Int32 = 0
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: c) { a, _ in let p = a?.processIdentifier ?? -1; DispatchQueue.main.async { pid = p } }
+            spin(15) { pid != 0 }
+            guard pid > 0 else { return print("test app did not open") }
+            defer { kill(pid, SIGKILL) }
+            let w0 = IdleWatch(); w0.after = 3; w0.minimum = 50 << 20
+            let m = Model(watch: w0); m.only = pid; m.alertsOn = false; m.tab = .apps; m.watching = true
+            let w = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 420, height: 540), styleMask: [.titled], backing: .buffered, defer: false)
+            w.contentView = NSHostingView(rootView: ContentView(model: m).frame(width: 420, height: 540)); w.orderFront(nil)
+            spin(25) { !m.unused.isEmpty }
+            guard m.apps.count == 1, m.apps[0].parts.map(\.id.pid) == [pid] else { return print("not clicked, since the test app is not the only one listed: \(m.apps.map(\.name))") }
+            print("\(m.apps[0].name): \(m.apps[0].kind), listed as unused: \(m.unused[m.apps[0].name] != nil)"); spin(0.6) { false }
+            click(340, 151, in: w); spin(0.4) { false }; print("still running before confirming: \(ProcessReader.identity(pid) != nil)")
+            click(370, 188, in: w); spin(12) { ProcessReader.identity(pid) == nil || m.ending.values.contains(.needsForce) }
+            print(stay ? "refused to quit, offers force: \(m.ending.values.contains(.needsForce))" : "quit by click: \(ProcessReader.identity(pid) == nil)")
+            if stay { spin(0.5) { false }; click(355, 195, in: w); spin(10) { ProcessReader.identity(pid) == nil }; print("force quit by click: \(ProcessReader.identity(pid) == nil)") }
+            if let i = CommandLine.arguments.firstIndex(of: "--app-test"), i + 1 < CommandLine.arguments.count { Preview.shoot(m, "app-test-\(stay)", dark: false, NSSize(width: 420, height: 540), to: CommandLine.arguments[i + 1]) }
+            spin(1) { false }; m.stopped = []; w.close()
+            if !stay { reopen(app, m, spin); tool(m, spin) }
+        }
+    }
+
+    /// The way Finder is reopened, tried on the test app instead.
+    private static func reopen(_ app: String, _ m: Model, _ spin: (Double, () -> Bool) -> Void) {
+        func open() -> NSRunningApplication? { NSRunningApplication.runningApplications(withBundleIdentifier: "io.github.fordang.unstuck.test").first { !$0.isTerminated } }
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: app), configuration: .init()); spin(10) { open() != nil }
+        guard let first = open()?.processIdentifier, let id = ProcessReader.identity(first) else { return print("test app did not open again") }
+        m.end(AppUse(name: "Unstuck Test", kind: .finder, bundle: app, parts: [AppPart(id: id, title: "Unstuck Test", memory: 1, cpu: 0, procs: [id])]))
+        spin(12) { open().map { $0.processIdentifier != first } ?? false }
+        let second = open()?.processIdentifier ?? -1
+        print("closed and reopened: \(second > 0 && second != first && ProcessReader.identity(first) == nil), \(m.notice ?? "no notice")")
+        if second > 0 { kill(second, SIGKILL) }
+    }
+    /// A tool that ends when asked, and one that is started again by something else.
+    private static func tool(_ m: Model, _ spin: (Double, () -> Bool) -> Void) {
+        func start() -> ProcID { let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/perl"); p.arguments = ["-e", "sleep 40"]; try! p.run(); usleep(300_000); return ProcessReader.identity(p.processIdentifier)! }
+        let id = start(), path = ProcessReader.snapshot().procs[id.pid]!.path
+        m.end(AppUse(name: "test tool", kind: .tool, parts: [AppPart(id: id, title: "test tool", path: path, memory: 1, cpu: 0, procs: [id])]))
+        spin(8) { m.stopped.first?.title == "test tool" }; print("tool stopped: \(ProcessReader.identity(id.pid) == nil)")
+        let again = start(); spin(9) { m.notice?.contains("again") ?? false }; print(m.notice ?? "no notice"); kill(again.pid, SIGKILL)
     }
 
     /// Clears a cache in a throwaway home folder by clicking Clear, then Delete.

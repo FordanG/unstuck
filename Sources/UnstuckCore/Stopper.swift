@@ -15,11 +15,16 @@ public enum Stopper {
             let r = Shell.run("/usr/bin/xcrun", ["simctl", "shutdown", udid], timeout: 60)
             return r.status == 0 || ProcessReader.identity(f.rootPID) != f.targets.first?.id ? .stopped : .failed("The simulator did not shut down.")
         }
+        return stop(f.targets.map(\.id), force: force, wait: wait)
+    }
+
+    /// Asks these processes and everything below them to quit. `claude` allows Claude sessions, which are otherwise always left alone.
+    public static func stop(_ ids: [ProcID], force: Bool = false, claude: Bool = false, wait: Double = 6) -> StopResult {
         // Take in children that started since the list was drawn, but only under processes that are still the same ones.
         let now = ProcessReader.snapshot()
-        var targets: [Proc] = [], ids = Set<ProcID>()
-        for t in f.targets where now.procs[t.pid]?.id == t.id {
-            for p in now.tree(t.pid) where !Rules.isProtected(p) && ids.insert(p.id).inserted { targets.append(p) }
+        var targets: [Proc] = [], taken = Set<ProcID>()
+        for t in ids where now.procs[t.pid]?.id == t {
+            for p in now.tree(t.pid) where !Rules.isProtected(p, claude: claude) && taken.insert(p.id).inserted { targets.append(p) }
         }
         if targets.isEmpty { return .stopped }
         for t in targets { send(force ? SIGKILL : SIGTERM, to: t.id) }

@@ -64,11 +64,11 @@ public enum Rules {
         return out
     }
 
-    /// Processes that must never be signalled, whatever the list says.
-    public static func isProtected(_ p: Proc, me: UInt32 = getuid(), own: Int32 = getpid()) -> Bool {
+    /// Processes that must never be signalled, whatever the list says. `claude` is only set when someone chose to stop a Claude session.
+    public static func isProtected(_ p: Proc, me: UInt32 = getuid(), own: Int32 = getpid(), claude: Bool = false) -> Bool {
         if p.pid <= 1 || p.pid == own || p.uid != me { return true }
-        if p.name.lowercased() == "claude" || p.name.hasPrefix("Claude") { return true }
-        return ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/"].contains { p.path.hasPrefix($0) }
+        if !claude, p.name.lowercased() == "claude" || p.name.hasPrefix("Claude") { return true }
+        return ["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/Library/Apple/"].contains { p.path.hasPrefix($0) }
     }
 
     /// Script or command a person would recognise, such as "render.py".

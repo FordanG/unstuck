@@ -20,6 +20,16 @@ final class Model: ObservableObject {
     @Published var stopped: [StoppedItem] = load("stopped") { didSet { save(stopped, "stopped") } }
     @Published var tab = Tab.stuck { didSet { if tab == .storage { storage.scanIfNeeded() } } }
     @Published var apps: [AppUse] = []
+    /// Apps and tools that hold memory without being used, with the parts that are idle.
+    @Published var unused: [String: [AppPart]] = [:]
+    /// Apps that should not be suggested again.
+    @Published var needed: [String] = load("needed") { didSet { save(needed, "needed"); findUnused() } }
+    /// How stopping an app or one of its parts is going, by name or process.
+    @Published var ending: [String: RowState] = [:]
+    @Published var alertsOn = UserDefaults.standard.object(forKey: "alerts") as? Bool ?? true { didSet { UserDefaults.standard.set(alertsOn, forKey: "alerts") } }
+    @Published var alertsBlocked = false
+    /// Tools whose separate copies are shown.
+    @Published var opened = Set<String>()
     /// Processes that were slowed down, by app or job name. Saved so they can be put back even after a crash.
     @Published var slowed: [String: [ProcID]] = [:] { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(slowed), forKey: "slowed") } }
     lazy var storage = StorageModel()
@@ -31,14 +41,18 @@ final class Model: ObservableObject {
     /// Called whenever the number in the menu bar may have changed.
     var changed: (() -> Void)?
     /// Checks more often while someone is looking.
-    var watching = false { didSet { if watching, !oldValue { schedule(after: 0) } } }
+    var watching = false { didSet { if watching, !oldValue { schedule(after: 0); if alertsOn { askForAlerts() } } } }
 
     private let worker: Worker
-    init(limits: Limits = Limits()) { worker = Worker(limits: limits) }
+    /// Only its limits are read here. The readings themselves are taken on the scan queue.
+    private let watch: IdleWatch
+    init(limits: Limits = Limits(), watch: IdleWatch = IdleWatch()) { self.watch = watch; worker = Worker(limits: limits, watch: watch) }
     private let queue = DispatchQueue(label: "unstuck.scan", qos: .utility)
     private var timer: Timer?
     private var scanning = false
     private var hungSince: [Int32: Date] = [:]
+    let alerts = Alerts()
+    private var front: [Int32: Date] = [:], told = Set<ProcID>(), lastAlert: Date?
     private let started = Date()
 
     private func isKept(_ f: Finding) -> Bool { kept.contains { $0.id == Self.key(f) } }
@@ -51,6 +65,13 @@ final class Model: ObservableObject {
         // Anything still slowed from last time goes back to normal speed.
         if let d = UserDefaults.standard.data(forKey: "slowed"), let old = try? JSONDecoder().decode([String: [ProcID]].self, from: d) { old.values.forEach { Pace.set(slow: false, $0) } }
         slowed = [:]
+        alerts.start()
+        alerts.quit = { [weak self] n in if let self, let a = self.apps.first(where: { $0.name == n }) { self.end(a) } }
+        alerts.keep = { [weak self] n in self?.need(n) }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didDeactivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            guard let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier else { return }
+            MainActor.assumeIsolated { self?.front[pid] = Date() }
+        }
         schedule(after: 0)
     }
     func finish() { slowed.values.forEach { Pace.set(slow: false, $0) }; slowed = [:] }
@@ -59,11 +80,93 @@ final class Model: ObservableObject {
         if on { Pace.set(slow: true, ids); slowed[key] = ids } else { Pace.set(slow: false, slowed[key] ?? ids); slowed[key] = nil }
     }
 
-    /// Asks an app to quit the normal way, so it can offer to save.
-    func quit(_ a: AppUse) {
-        NSRunningApplication(processIdentifier: a.id)?.terminate()
-        say("Asked \(a.name) to quit.")
-        schedule(after: 2)
+    // MARK: Ending apps
+
+    static func key(_ p: AppPart) -> String { "\(p.id.pid)-\(p.id.start)" }
+
+    /// Ends an app, or only some of its parts. Apps are asked to quit the normal way, so they can offer to save.
+    func end(_ a: AppUse, _ parts: [AppPart]? = nil, force: Bool = false) {
+        let key = parts?.count == 1 && a.parts.count > 1 ? Self.key(parts![0]) : a.name, list = parts ?? a.parts
+        guard a.kind != .system, ending[key] != .stopping else { return }
+        ending[key] = .stopping
+        let label = list.count == 1 ? [list[0].title, list[0].place].compactMap { $0 }.joined(separator: " · ") : a.name
+        let memory = list.reduce(0) { $0 + $1.memory }
+        // Windowed apps get a normal quit request. Everything else gets a signal, checked by ID and start time.
+        var open: [NSRunningApplication] = [], rest: [ProcID] = []
+        for p in list {
+            if a.kind == .app || a.kind == .finder, let r = NSRunningApplication(processIdentifier: p.id.pid), ProcessReader.identity(p.id.pid) == p.id { open.append(r) }
+            else { rest += a.kind == .claude ? [p.id] : p.procs }
+        }
+        for r in open { if force { r.forceTerminate() } else { r.terminate() } }
+        let ids = open.map(\.processIdentifier), started = Date(), paths = Set(list.map(\.path)), kind = a.kind, bundle = a.bundle
+        Task.detached {
+            var result = StopResult.stopped
+            if !rest.isEmpty { result = Stopper.stop(rest, force: force, claude: kind == .claude) }
+            let wanted = list.map(\.id).filter { ids.contains($0.pid) }
+            var left = wanted
+            while !left.isEmpty, Date().timeIntervalSince(started) < 8 { try? await Task.sleep(for: .milliseconds(200)); left = left.filter { ProcessReader.identity($0.pid) == $0 } }
+            if !left.isEmpty { result = .stillRunning(left) }
+            let final = result
+            await MainActor.run {
+                switch final {
+                case .stopped:
+                    self.ending[key] = nil
+                    self.drop(list, from: a.name)
+                    if kind == .finder, let bundle { NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: bundle), configuration: .init()); self.say("Reopened Finder.") }
+                    else {
+                        self.say("\(kind == .app ? "Quit" : "Stopped") \(label), which was using \(Words.bytes(memory)).")
+                        self.stopped = Array(([StoppedItem(title: label, place: nil, date: Date(), forced: force)] + self.stopped).prefix(12))
+                    }
+                case .stillRunning: self.ending[key] = force ? .failed("macOS could not end this. Restarting the Mac will clear it.") : .needsForce
+                case .failed(let why): self.ending[key] = .failed(why)
+                }
+                self.schedule(after: 1)
+            }
+            // Services such as databases are often started again by the tool that installed them.
+            guard final == .stopped, kind == .tool, !paths.contains(where: { ["node", "bun", "deno"].contains(($0 as NSString).lastPathComponent) || $0.hasPrefix("/bin/") || $0.lowercased().contains("python") }) else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if ProcessReader.snapshot().procs.values.contains(where: { paths.contains($0.path) && $0.id.start > started.timeIntervalSince1970 }) {
+                await MainActor.run { self.say("\(label) started again by itself. Whatever installed it keeps it running.", for: 20) }
+            }
+        }
+    }
+
+    private func drop(_ parts: [AppPart], from name: String) {
+        guard let i = apps.firstIndex(where: { $0.name == name }) else { return }
+        apps[i].parts.removeAll { p in parts.contains { $0.id == p.id } }
+        if apps[i].parts.isEmpty { apps.remove(at: i) }
+        findUnused()
+    }
+
+    // MARK: Unused apps
+
+    func need(_ name: String) { if !needed.contains(name) { needed.append(name) } }
+    var unusedMemory: UInt64 { unused.values.joined().reduce(0) { $0 + $1.memory } }
+
+    private func findUnused() {
+        let listed = Set(attention.flatMap { $0.targets.map(\.id) })
+        unused = Dictionary(uniqueKeysWithValues: apps.filter { !needed.contains($0.name) }.compactMap { a in
+            // What the Stuck section already lists is not repeated here.
+            let p = watch.unused(a, sooner: health.memory.bad).filter { !listed.contains($0.id) }
+            return p.isEmpty ? nil : (a.name, p)
+        })
+    }
+
+    /// One notification at most every hour, and only once for each time an app goes unused.
+    private func tellAboutUnused() {
+        told.formIntersection(unused.values.joined().map(\.id))
+        guard alertsOn, lastAlert.map({ Date().timeIntervalSince($0) > 3600 }) ?? true else { return }
+        let new = apps.filter { a in unused[a.name]?.contains { !told.contains($0.id) } ?? false }
+        guard !new.isEmpty, !Awake.nobodyHere else { return }
+        lastAlert = Date(); told.formUnion(unused.values.joined().map(\.id))
+        alerts.send(new.map { a in let p = unused[a.name]!; return (a.name, p.reduce(0) { $0 + $1.memory }, p.map(\.quiet).min() ?? 0, a.kind == .app) })
+    }
+
+    /// macOS only shows its question the first time.
+    func askForAlerts() { alerts.ask { [weak self] ok in self?.alertsBlocked = !ok } }
+    func setAlerts(_ on: Bool) {
+        alertsOn = on
+        if on { alerts.ask { [weak self] ok in self?.alertsBlocked = !ok; if !ok { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!) } } }
     }
 
     private func schedule(after delay: Double) {
@@ -77,12 +180,16 @@ final class Model: ObservableObject {
     func scan() {
         guard !scanning else { return }
         scanning = true
-        let hung = hungApps(), worker = worker, wantsApps = watching
+        let hung = hungApps(), worker = worker, known = openApps(), front = front
         queue.async {
-            let r = worker.check(hung: hung, wantsApps: wantsApps)
+            let r = worker.check(hung: hung, known: known, front: front)
             Task { @MainActor in
-                if let apps = r.apps { self.apps = apps }
+                self.apps = r.apps
+                #if DEBUG
+                if let only = self.only { self.apps = r.apps.filter { $0.parts.allSatisfy { $0.id.pid == only } } }
+                #endif
                 self.show(r.findings, r.health)
+                self.findUnused(); self.tellAboutUnused()
                 self.scanning = false
                 // The first minute is quick so that old leftovers show up soon after opening.
                 self.schedule(after: self.watching || Date().timeIntervalSince(self.started) < 60 ? 5 : 30)
@@ -103,6 +210,8 @@ final class Model: ObservableObject {
         let order: [Finding.Kind] = [.notResponding, .stalledRender, .leftover, .staleNode, .paused, .simulator, .working, .waiting]
         findings = new.sorted { (order.firstIndex(of: $0.kind)!, $0.started) < (order.firstIndex(of: $1.kind)!, $1.started) }
         rows = rows.filter { id, state in state == .stopping || new.contains { $0.id == id } }
+        let here = Set(apps.flatMap { [$0.name] + $0.parts.map(Self.key) })
+        ending = ending.filter { $0.value == .stopping || here.contains($0.key) }
         health = h
         if tab == .storage { storage.free = Int64(h.diskFree) }  // Both places show the same number.
         if !slowed.isEmpty {
@@ -111,6 +220,15 @@ final class Model: ObservableObject {
         }
         if Date().timeIntervalSince(started) > 16 { ready = true }
         changed?()
+    }
+
+    /// Every open app, and when each was last in front.
+    private func openApps() -> [Int32: AppInfo] {
+        let all = NSWorkspace.shared.runningApplications
+        front = front.filter { pid, _ in all.contains { $0.processIdentifier == pid } }
+        if let f = NSWorkspace.shared.frontmostApplication { front[f.processIdentifier] = Date() }
+        // macOS also counts some command-line tools as apps, but those have no app bundle.
+        return Dictionary(all.filter { $0.bundleURL?.pathExtension == "app" }.map { ($0.processIdentifier, AppInfo(name: $0.localizedName ?? "App", bundle: $0.bundleURL?.path, regular: $0.activationPolicy == .regular)) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Apps must be unresponsive for ten seconds before they are listed, since short pauses are normal.
@@ -147,9 +265,9 @@ final class Model: ObservableObject {
         }
     }
 
-    private func say(_ text: String) {
+    private func say(_ text: String, for time: Double = 8) {
         notice = text
-        Task { try? await Task.sleep(for: .seconds(8)); if notice == text { notice = nil } }
+        Task { try? await Task.sleep(for: .seconds(time)); if notice == text { notice = nil } }
     }
 
     func stopLeftovers() { leftovers.forEach { stop($0) } }
@@ -173,9 +291,10 @@ private final class Worker: @unchecked Sendable {
     private let detector: Detector
     private var managed: Set<Int32> = [], checked = Set<ProcID>(), ports: [ProcID: [Int]] = [:]
     private var previous: Snapshot?
-    init(limits: Limits) { detector = Detector(limits: limits) }
+    private let watch: IdleWatch
+    init(limits: Limits, watch: IdleWatch) { detector = Detector(limits: limits); self.watch = watch }
 
-    func check(hung: [Int32: String], wantsApps: Bool) -> (findings: [Finding], apps: [AppUse]?, health: Health) {
+    func check(hung: [Int32: String], known: [Int32: AppInfo], front: [Int32: Date]) -> (findings: [Finding], apps: [AppUse], health: Health) {
         let now = ProcessReader.snapshot()
         var found = detector.update(now, managed: managed, hung: hung)
         // Helper tools are only started when there is something new to ask about.
@@ -192,7 +311,8 @@ private final class Worker: @unchecked Sendable {
             for p in new { ports[p.id] = seen[p.pid] ?? [] }
         }
         for i in found.indices { found[i].ports = found[i].targets.flatMap { ports[$0.id] ?? [] } }
-        let apps = wantsApps ? AppUse.top(now, since: previous) : nil
+        var apps = AppUse.top(now, since: previous, apps: known)
+        watch.update(&apps, at: now.date, front: front, awake: Awake.pids(), away: Awake.nobodyHere)
         previous = now
         return (found, apps, Health.read())
     }

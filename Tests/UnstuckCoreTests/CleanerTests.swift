@@ -95,10 +95,10 @@ final class CleanerTests: XCTestCase {
         let old = Snapshot(date: t, procs: [p(10, app, 0), p(11, "/Applications/Chat.app/Contents/Frameworks/H.app/Contents/MacOS/H", 0)])
         let new = Snapshot(date: t.addingTimeInterval(10), procs: [p(10, app, 5), p(11, "/Applications/Chat.app/Contents/Frameworks/H.app/Contents/MacOS/H", 5)])
         let top = AppUse.top(new, since: old, me: 501, owner: { _ in 10 })
-        XCTAssertEqual(top.count, 1); XCTAssertEqual(top[0].name, "Chat"); XCTAssertEqual(top[0].memory, 400 << 20); XCTAssertEqual(top[0].cpu, 1, accuracy: 0.01); XCTAssertTrue(top[0].canChange)
+        XCTAssertEqual(top.count, 1); XCTAssertEqual(top[0].name, "Chat"); XCTAssertEqual(top[0].memory, 400 << 20); XCTAssertEqual(top[0].cpu, 1, accuracy: 0.01); XCTAssertEqual(top[0].procs.count, 2)
         let many = Snapshot(date: t, procs: [p(20, "/x/claude.app/Contents/MacOS/claude", 0), p(21, "/x/claude.app/Contents/MacOS/claude", 0), p(22, "/usr/libexec/a", 0), p(23, "/System/Library/b", 0)])
         let lines = AppUse.top(many, since: nil, me: 501, owner: { $0 })
-        XCTAssertEqual(Set(lines.map(\.name)), ["Claude Code and its jobs", "macOS services"]); XCTAssertTrue(lines.allSatisfy { $0.memory == 400 << 20 && !$0.canChange })
+        XCTAssertEqual(Set(lines.map(\.name)), ["Claude Code", "macOS services"]); XCTAssertTrue(lines.allSatisfy { $0.memory == 400 << 20 && [.claude, .system].contains($0.kind) })
     }
 
     // MARK: Worktrees

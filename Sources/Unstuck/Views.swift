@@ -8,7 +8,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Section", selection: $model.tab) { ForEach(Model.Tab.allCases, id: \.self) { Text($0.rawValue) } }
+            Picker("Section", selection: $model.tab) { ForEach(Model.Tab.allCases, id: \.self) { Text($0 == .apps && !model.unused.isEmpty ? "Apps (\(model.unused.count))" : $0.rawValue) } }
                 .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 16).padding(.top, 14)
             switch model.tab {
             case .stuck: StuckView(model: model)
@@ -165,6 +165,7 @@ struct StatusBar: View {
             Spacer(minLength: 0)
             Menu {
                 Toggle("Open at Login", isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
+                Toggle("Alert Me About Unused Apps", isOn: Binding(get: { model.alertsOn }, set: { model.setAlerts($0) }))
                 if let openWindow { Button("Open Window", action: openWindow) }
                 Link("Unstuck on GitHub", destination: URL(string: "https://github.com/FordanG/unstuck")!)
                 Divider()

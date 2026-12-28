@@ -30,7 +30,7 @@ struct StuckView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if !model.attention.isEmpty { Card { Rows(items: model.attention) { StuckRow(model: model, f: $0) } } }
-                if model.health.memory.bad || model.health.diskLow { advice }
+                if model.health.memory.bad || model.health.diskLow || !model.unused.isEmpty { advice }
                 if model.attention.isEmpty && model.fine.isEmpty && model.ready { explain }
                 if !model.fine.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -65,16 +65,19 @@ struct StuckView: View {
     /// What to do when the Mac is short of something.
     private var advice: some View {
         Card {
+            let idle = model.unused.count, held = "\(Words.count(idle, "app")) \(idle == 1 ? "isn't" : "aren't") being used"
             if model.health.memory.bad {
-                tip(model.health.memoryPressure >= 4 ? "Memory is almost full" : "Memory is tight", model.apps.max { $0.memory < $1.memory }.map { "Most is in \($0.name), \(Words.bytes($0.memory))." } ?? "Closing an app you are not using helps most.", "Show apps") { model.tab = .apps }
+                tip(model.health.memoryPressure >= 4 ? "Memory is almost full" : "Memory is tight", idle > 0 ? "\(held), holding \(Words.bytes(model.unusedMemory))." : model.apps.max { $0.memory < $1.memory }.map { "Most is in \($0.name), \(Words.bytes($0.memory))." } ?? "Closing an app you are not using helps most.", "Show apps") { model.tab = .apps }
+            } else if idle > 0 {
+                tip(held, "Closing \(idle == 1 ? "it" : "them") frees \(Words.bytes(model.unusedMemory)) of memory.", "Show apps", symbol: "moon.zzz") { model.tab = .apps }
             }
-            if model.health.memory.bad && model.health.diskLow { Divider().padding(.leading, 12) }
+            if (model.health.memory.bad || idle > 0) && model.health.diskLow { Divider().padding(.leading, 12) }
             if model.health.diskLow { tip("Disk is almost full", "\(model.health.diskFree / 1_000_000_000) GB free. Old caches are safe to clear.", "Free up space") { model.tab = .storage } }
         }
     }
-    private func tip(_ title: String, _ text: String, _ button: String, _ go: @escaping () -> Void) -> some View {
+    private func tip(_ title: String, _ text: String, _ button: String, symbol: String? = nil, _ go: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).frame(width: 20).accessibilityHidden(true)
+            Image(systemName: symbol ?? "exclamationmark.triangle.fill").foregroundStyle(symbol == nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).frame(width: 20).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) { Text(title).fontWeight(.medium); Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             Spacer(minLength: 8)
             Button(button, action: go)
