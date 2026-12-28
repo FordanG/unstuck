@@ -52,7 +52,7 @@ It also lists git worktrees and simulators with their size and last use. These a
 You need macOS 14 or later and Xcode or its command line tools.
 
 ```bash
-git clone https://github.com/FordanG/unstuck.git
+git clone https://github.com/vendratolab/unstuck.git
 cd unstuck
 ./build.sh install
 open ~/Applications/Unstuck.app
